@@ -7,9 +7,11 @@ import pytest_asyncio
 from fastapi.testclient import TestClient
 from starlette.middleware.cors import CORSMiddleware
 from starlette.datastructures import Headers
+from starlette.responses import Response
 
 import src.main as main_module
 from src.agent.rate_limit import ProviderRateLimitError
+from src.config import cors_origins
 from src.security import hash_token, verify_password
 from src.db import get_db
 from src.main import app
@@ -416,11 +418,9 @@ def test_eval_token_cors_preflight_allows_frontend(origin):
         middleware for middleware in app.user_middleware
         if middleware.cls is CORSMiddleware
     )
-    assert cors_registration.kwargs["allow_origins"] == [
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-    ]
+    assert cors_registration.kwargs["allow_origins"] == cors_origins()
     assert cors_registration.kwargs["allow_credentials"] is False
+    assert cors_registration.kwargs["expose_headers"] == ["Retry-After"]
 
     async def downstream(_scope, _receive, _send):
         raise AssertionError("CORS preflight must be handled before the API app")
@@ -458,3 +458,46 @@ async def test_eval_token_actual_app_preflight(client, origin):
     assert response.headers["access-control-allow-origin"] == origin
     assert "POST" in response.headers["access-control-allow-methods"]
     assert "content-type" in response.headers["access-control-allow-headers"].lower()
+
+
+def test_configured_cors_origins_are_exact_and_keep_localhost(monkeypatch):
+    monkeypatch.setenv(
+        "CORS_ORIGINS",
+        "https://twiggy.example, https://preview.twiggy.example, http://localhost:5173",
+    )
+
+    assert cors_origins() == [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "https://twiggy.example",
+        "https://preview.twiggy.example",
+    ]
+
+
+def test_configured_cors_exposes_retry_after(monkeypatch):
+    origin = "https://twiggy.example"
+    monkeypatch.setenv("CORS_ORIGINS", origin)
+
+    async def downstream(scope, receive, send):
+        await Response("rate limited", headers={"Retry-After": "20"})(scope, receive, send)
+
+    cors_registration = next(
+        middleware for middleware in app.user_middleware
+        if middleware.cls is CORSMiddleware
+    )
+    cors_options = dict(cors_registration.kwargs)
+    cors_options["allow_origins"] = cors_origins()
+    cors_app = CORSMiddleware(downstream, **cors_options)
+
+    response = TestClient(cors_app).get("/", headers={"Origin": origin})
+
+    assert response.headers["access-control-allow-origin"] == origin
+    assert response.headers["access-control-expose-headers"] == "Retry-After"
+    assert response.headers["retry-after"] == "20"
+
+
+def test_cors_origins_reject_wildcard(monkeypatch):
+    monkeypatch.setenv("CORS_ORIGINS", "*")
+
+    with pytest.raises(ValueError, match="exact origins"):
+        cors_origins()

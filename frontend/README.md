@@ -26,6 +26,36 @@ cd backend
 .\.venv\Scripts\python.exe -m scripts.create_tables
 ```
 
+## Deployment (Render + Vercel)
+
+For Render:
+
+- Root directory: `backend`
+- Build command: `pip install -r requirements.txt`
+- Start command: `uvicorn src.main:app --host 0.0.0.0 --port $PORT`
+- Python version: 3.13.7, pinned by the repository-root `.python-version`
+
+Configure these backend environment variable names in the Render service settings. `DATABASE_URL` is preferred; alternatively, configure `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT`, and `DB_NAME`. Render supplies `PORT`.
+
+- `DATABASE_URL`
+- `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT`, `DB_NAME` (fallback when `DATABASE_URL` is unset)
+- `MCP_SERVER_URL`
+- `GROQ_API_KEY`
+- `GROQ_MODEL`
+- `TOKEN_SECRET`
+- `CORS_ORIGINS`
+
+Keep secret values out of source control and documentation. `CORS_ORIGINS` accepts comma-separated, exact frontend origins; add the deployed Vercel origin. Localhost development origins remain allowed. Do not use wildcard origins.
+
+For Vercel:
+
+- Root directory: `frontend`
+- Build command: `npm run build`
+- Output directory: `dist`
+- Frontend environment variable: `VITE_API_BASE_URL` (deployed backend base URL)
+
+The included `vercel.json` rewrites client-side routes to the SPA entry point.
+
 ## Authentication and profile routes
 
 - `POST /api/auth/register`, `POST /api/auth/login`

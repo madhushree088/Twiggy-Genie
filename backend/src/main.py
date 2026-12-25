@@ -17,6 +17,7 @@ from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from src.config import cors_origins
 from src.db import get_db
 from src.auth import get_current_user
 from src.models import ApiToken, Dish, Profile, Restaurant, User
@@ -35,10 +36,11 @@ async def app_lifespan(_app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(title="Twiggy Genie Backend", lifespan=app_lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=cors_origins(),
     allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
+    expose_headers=["Retry-After"],
 )
 logger = logging.getLogger(__name__)
 _agent_bearer = HTTPBearer()
