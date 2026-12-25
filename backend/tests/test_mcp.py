@@ -1,0 +1,133 @@
+from types import SimpleNamespace
+import uuid
+
+import pytest
+from fastapi import HTTPException
+from pydantic import ValidationError
+
+import src.mcp_server as mcp_module
+from src.main import DishResponse, MenuResponse, app
+
+EXPECTED_TOOLS = {
+    "search_restaurants", "get_menu", "add_to_cart", "view_cart",
+    "preview_order", "place_order", "track_order", "cancel_order",
+}
+
+
+def test_exactly_eight_typed_tools_are_registered_and_mounted():
+    tools = mcp_module.mcp_server._tool_manager.list_tools()
+    assert {tool.name for tool in tools} == EXPECTED_TOOLS
+    assert len(tools) == 8
+    assert all(tool.parameters.get("type") == "object" for tool in tools)
+    assert all(tool.fn_metadata.output_schema is not None for tool in tools)
+    assert all(tool.context_kwarg == "ctx" for tool in tools)
+    mount = next(route for route in app.routes if getattr(route, "path", None) in {"", "/"})
+    assert "/mcp" in {getattr(route, "path", None) for route in mount.app.routes}
+
+
+def test_mcp_sdk_validates_tool_inputs():
+    tools = {tool.name: tool for tool in mcp_module.mcp_server._tool_manager.list_tools()}
+    add_arguments = tools["add_to_cart"].fn_metadata.arg_model
+    with pytest.raises(ValidationError):
+        add_arguments.model_validate({"dish_id": "D1", "quantity": 0})
+    place_arguments = tools["place_order"].fn_metadata.arg_model
+    with pytest.raises(ValidationError):
+        place_arguments.model_validate({})
+    with pytest.raises(ValidationError):
+        place_arguments.model_validate({"confirmation_id": "not-a-uuid"})
+    search_arguments = tools["search_restaurants"].fn_metadata.arg_model
+    with pytest.raises(ValidationError):
+        search_arguments.model_validate({"max_price": 1000})
+    assert search_arguments.model_validate({"max_price": 5}).max_price == 5
+    schema_text = str(tools["search_restaurants"].parameters)
+    assert "price band" in schema_text and "not a rupee amount" in schema_text
+
+
+class FakeDb:
+    def __init__(self):
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+
+def test_mcp_authentication_requires_existing_bearer_token(monkeypatch):
+    with pytest.raises(mcp_module.MCPToolError, match="Bearer token"):
+        with mcp_module._authenticated_session(SimpleNamespace(headers={})):
+            pass
+
+    db = FakeDb()
+    monkeypatch.setattr(mcp_module, "SessionLocal", lambda: db)
+    monkeypatch.setattr(mcp_module, "authenticate_token", lambda _token, _db: (_ for _ in ()).throw(
+        HTTPException(status_code=401, detail="Invalid bearer token")
+    ))
+    ctx = SimpleNamespace(headers={"authorization": "Bearer bad-token"})
+    with pytest.raises(mcp_module.MCPToolError, match="Invalid bearer token"):
+        with mcp_module._authenticated_session(ctx):
+            pass
+    assert db.closed
+
+
+def test_mcp_selects_user_from_each_bearer_token(monkeypatch):
+    user_one = SimpleNamespace(id="user-one")
+    user_two = SimpleNamespace(id="user-two")
+    tokens = {"token-one": user_one, "token-two": user_two}
+    monkeypatch.setattr(mcp_module, "SessionLocal", FakeDb)
+    monkeypatch.setattr(mcp_module, "authenticate_token", lambda token, _db: tokens[token])
+    get_user_id = lambda _db, user: user.id
+    first = mcp_module._run(SimpleNamespace(headers={"authorization": "Bearer token-one"}), get_user_id)
+    second = mcp_module._run(SimpleNamespace(headers={"authorization": "Bearer token-two"}), get_user_id)
+    assert first == "user-one"
+    assert second == "user-two"
+
+
+def test_place_order_tool_forwards_confirmation_and_authenticated_user(monkeypatch):
+    db = FakeDb()
+    owner = SimpleNamespace(id="preview-owner")
+    captured = {}
+    monkeypatch.setattr(mcp_module, "SessionLocal", lambda: db)
+    monkeypatch.setattr(mcp_module, "authenticate_token", lambda token, _db: owner if token == "owner-token" else None)
+
+    def place(payload, db, user):
+        captured.update(payload=payload, db=db, user=user)
+        return SimpleNamespace(order_id="order-id", status="PLACED", subtotal=10, delivery_charge=40, total=50)
+
+    monkeypatch.setattr(mcp_module, "api_place_order", place)
+    confirmation_id = uuid.uuid4()
+    result = mcp_module.place_order(
+        SimpleNamespace(headers={"authorization": "Bearer owner-token"}), confirmation_id
+    )
+    assert captured["payload"].confirmation_id == confirmation_id
+    assert captured["user"] is owner
+    assert result.order_id == "order-id"
+    assert db.closed
+
+
+@pytest.mark.parametrize("veg_type", ["veg", "egg", "eggetarian", "nonveg"])
+def test_dish_response_validates_each_supported_veg_type(veg_type):
+    dish = DishResponse(id="D1", name="Dish", price=100, veg_type=veg_type, jain_friendly=False,
+                        spice_level=2, allergens=[], prep_minutes=10)
+    assert dish.veg_type == veg_type
+
+
+def test_mcp_get_menu_preserves_egg_category(monkeypatch):
+    from src import main as main_module
+
+    db = FakeDb()
+    owner = SimpleNamespace(id="menu-owner")
+    monkeypatch.setattr(mcp_module, "SessionLocal", lambda: db)
+    monkeypatch.setattr(mcp_module, "authenticate_token", lambda _token, _db: owner)
+    monkeypatch.setattr(main_module, "restaurant_menu", lambda restaurant_id, db: MenuResponse(
+        restaurant_id=restaurant_id, restaurant_name="Egg Kitchen", dishes=[{
+            "id": "D-EGG", "name": "Egg curry", "price": 140, "veg_type": "egg",
+            "jain_friendly": False, "spice_level": 2, "allergens": ["egg"], "prep_minutes": 20,
+        }],
+    ))
+
+    result = mcp_module.get_menu(SimpleNamespace(headers={"authorization": "Bearer menu-token"}), "R1")
+    assert result.restaurant_id == "R1"
+    assert result.dishes[0].veg_type == "egg"
+    assert result.dishes[0].allergens == ["egg"]
+    assert db.closed
+
+

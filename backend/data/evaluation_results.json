@@ -1,0 +1,196 @@
+{
+  "evaluation_complete": false,
+  "overall_success": false,
+  "sample_intents": 25,
+  "successful_intents": 0,
+  "failed_intents": 25,
+  "rate_limit_errors": 1,
+  "rate_limit_retry_after_seconds": [
+    76.0
+  ],
+  "orders_placed": 0,
+  "order_states": [],
+  "average_latency_ms": 799.71,
+  "constraint_violations": 0,
+  "non_rate_limit_failures": 24,
+  "results": [
+    {
+      "id": 1,
+      "status": "failed",
+      "latency_ms": 799.71,
+      "error_type": "rate_limit",
+      "http_status": 429,
+      "rate_limit_stage": "agent_chat",
+      "retry_after": "76",
+      "retry_after_seconds": 76.0
+    },
+    {
+      "id": 2,
+      "status": "failed",
+      "error_type": "interrupted_not_run",
+      "latency_ms": null,
+      "constraint_violations": []
+    },
+    {
+      "id": 3,
+      "status": "failed",
+      "error_type": "interrupted_not_run",
+      "latency_ms": null,
+      "constraint_violations": []
+    },
+    {
+      "id": 4,
+      "status": "failed",
+      "error_type": "interrupted_not_run",
+      "latency_ms": null,
+      "constraint_violations": []
+    },
+    {
+      "id": 5,
+      "status": "failed",
+      "error_type": "interrupted_not_run",
+      "latency_ms": null,
+      "constraint_violations": []
+    },
+    {
+      "id": 6,
+      "status": "failed",
+      "error_type": "interrupted_not_run",
+      "latency_ms": null,
+      "constraint_violations": []
+    },
+    {
+      "id": 7,
+      "status": "failed",
+      "error_type": "interrupted_not_run",
+      "latency_ms": null,
+      "constraint_violations": []
+    },
+    {
+      "id": 8,
+      "status": "failed",
+      "error_type": "interrupted_not_run",
+      "latency_ms": null,
+      "constraint_violations": []
+    },
+    {
+      "id": 9,
+      "status": "failed",
+      "error_type": "interrupted_not_run",
+      "latency_ms": null,
+      "constraint_violations": []
+    },
+    {
+      "id": 10,
+      "status": "failed",
+      "error_type": "interrupted_not_run",
+      "latency_ms": null,
+      "constraint_violations": []
+    },
+    {
+      "id": 11,
+      "status": "failed",
+      "error_type": "interrupted_not_run",
+      "latency_ms": null,
+      "constraint_violations": []
+    },
+    {
+      "id": 12,
+      "status": "failed",
+      "error_type": "interrupted_not_run",
+      "latency_ms": null,
+      "constraint_violations": []
+    },
+    {
+      "id": 13,
+      "status": "failed",
+      "error_type": "interrupted_not_run",
+      "latency_ms": null,
+      "constraint_violations": []
+    },
+    {
+      "id": 14,
+      "status": "failed",
+      "error_type": "interrupted_not_run",
+      "latency_ms": null,
+      "constraint_violations": []
+    },
+    {
+      "id": 15,
+      "status": "failed",
+      "error_type": "interrupted_not_run",
+      "latency_ms": null,
+      "constraint_violations": []
+    },
+    {
+      "id": 16,
+      "status": "failed",
+      "error_type": "interrupted_not_run",
+      "latency_ms": null,
+      "constraint_violations": []
+    },
+    {
+      "id": 17,
+      "status": "failed",
+      "error_type": "interrupted_not_run",
+      "latency_ms": null,
+      "constraint_violations": []
+    },
+    {
+      "id": 18,
+      "status": "failed",
+      "error_type": "interrupted_not_run",
+      "latency_ms": null,
+      "constraint_violations": []
+    },
+    {
+      "id": 19,
+      "status": "failed",
+      "error_type": "interrupted_not_run",
+      "latency_ms": null,
+      "constraint_violations": []
+    },
+    {
+      "id": 20,
+      "status": "failed",
+      "error_type": "interrupted_not_run",
+      "latency_ms": null,
+      "constraint_violations": []
+    },
+    {
+      "id": 21,
+      "status": "failed",
+      "error_type": "interrupted_not_run",
+      "latency_ms": null,
+      "constraint_violations": []
+    },
+    {
+      "id": 22,
+      "status": "failed",
+      "error_type": "interrupted_not_run",
+      "latency_ms": null,
+      "constraint_violations": []
+    },
+    {
+      "id": 23,
+      "status": "failed",
+      "error_type": "interrupted_not_run",
+      "latency_ms": null,
+      "constraint_violations": []
+    },
+    {
+      "id": 24,
+      "status": "failed",
+      "error_type": "interrupted_not_run",
+      "latency_ms": null,
+      "constraint_violations": []
+    },
+    {
+      "id": 25,
+      "status": "failed",
+      "error_type": "interrupted_not_run",
+      "latency_ms": null,
+      "constraint_violations": []
+    }
+  ]
+}
