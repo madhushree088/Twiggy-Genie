@@ -1,4 +1,5 @@
 """Official MCP SDK server exposing the authenticated Twiggy commerce tools."""
+import re
 import uuid
 from contextlib import contextmanager
 from typing import Annotated, Iterator
@@ -7,6 +8,7 @@ from fastapi import HTTPException
 from mcp.server import MCPServer
 from mcp.server.mcpserver import Context
 from pydantic import BaseModel, Field
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from src.auth import authenticate_token
@@ -22,7 +24,7 @@ from src.commerce import (
     view_cart as api_view_cart,
 )
 from src.db import SessionLocal
-from src.models import User
+from src.models import Dish, Profile, Restaurant, User
 from src.schemas import DishVegType
 
 mcp_server = MCPServer(
@@ -62,9 +64,23 @@ class DishToolOutput(BaseModel):
 
 
 class MenuToolOutput(BaseModel):
+    restaurant_id: str | None = None
+    restaurant_name: str | None = None
+    dishes: list[DishToolOutput] = Field(default_factory=list)
+    matches: list["DishMatchToolOutput"] = Field(default_factory=list)
+
+
+class DishMatchToolOutput(BaseModel):
+    id: str
+    name: str
     restaurant_id: str
     restaurant_name: str
-    dishes: list[DishToolOutput]
+    city: str
+    price: float
+    veg_type: DishVegType
+    jain_friendly: bool
+    spice_level: int
+    allergens: list[str]
 
 
 @contextmanager
@@ -118,10 +134,70 @@ def search_restaurants(
 @mcp_server.tool(structured_output=True)
 def get_menu(
     ctx: Context,
-    restaurant_id: Annotated[str, Field(min_length=1)],
+    restaurant_id: Annotated[str | None, Field(min_length=1, max_length=120)] = None,
+    dish_query: Annotated[str | None, Field(min_length=2, max_length=120)] = None,
 ) -> MenuToolOutput:
-    """Get a restaurant menu."""
-    def operation(db: Session, _user: User) -> MenuToolOutput:
+    """Get a restaurant menu, or search dish names in the authenticated user's city.
+
+    Pass restaurant_id to retrieve the existing restaurant menu. For a dish-first lookup,
+    pass dish_query; optionally pass a restaurant name or ID in restaurant_id to narrow
+    the search. Dish results include exact variants and prices and honor profile restrictions.
+    """
+    if restaurant_id is None and dish_query is None:
+        raise MCPToolError("Provide a restaurant_id or dish_query")
+
+    def operation(db: Session, user: User) -> MenuToolOutput:
+        if dish_query is not None:
+            profile = db.get(Profile, user.id)
+            if profile is None:
+                raise MCPToolError("A completed food profile is required to search dishes")
+
+            terms = list(dict.fromkeys(re.findall(r"[a-z0-9]+", dish_query.casefold())))
+            ignored = {
+                "a", "an", "the", "one", "two", "three", "i", "want", "would",
+                "like", "please", "order", "buy", "get", "find", "show", "me",
+                "make", "it", "for", "dish", "dishes", "food", "available",
+                "have", "do", "you", "can",
+            }
+            terms = [term for term in terms if term not in ignored]
+            if not terms:
+                return MenuToolOutput()
+
+            from src.commerce import _allowed
+
+            rows = db.query(Dish, Restaurant).join(
+                Restaurant, Dish.restaurant_id == Restaurant.id,
+            ).filter(
+                func.lower(Restaurant.city) == profile.city.casefold(),
+                Restaurant.is_open.is_(True),
+            )
+            for term in terms:
+                rows = rows.filter(func.lower(Dish.name).contains(term, autoescape=True))
+            if restaurant_id:
+                selector = restaurant_id.strip().casefold()
+                rows = rows.filter(
+                    (func.lower(Restaurant.id) == selector)
+                    | func.lower(Restaurant.name).contains(selector, autoescape=True)
+                )
+
+            results = []
+            for dish, restaurant in rows.order_by(Dish.rating.desc(), Dish.id).all():
+                if not _allowed(profile, dish):
+                    continue
+                results.append(DishMatchToolOutput(
+                    id=dish.id, name=dish.name, restaurant_id=restaurant.id,
+                    restaurant_name=restaurant.name, city=restaurant.city,
+                    price=float(dish.price), veg_type=dish.veg_type,
+                    jain_friendly=dish.jain_friendly, spice_level=dish.spice_level,
+                    allergens=dish.allergens,
+                ))
+                if len(results) == 20:
+                    break
+            return MenuToolOutput(matches=results)
+
+        if restaurant_id is None:
+            raise MCPToolError("Provide a restaurant_id to retrieve a restaurant menu")
+
         from src.main import restaurant_menu as api_get_menu
 
         result = api_get_menu(restaurant_id=restaurant_id, db=db)

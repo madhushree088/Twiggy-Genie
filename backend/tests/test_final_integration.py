@@ -281,6 +281,7 @@ def test_mcp_executes_all_eight_tools_against_real_isolated_database(real_api):
     assert restaurants
     menu = mcp_module.get_menu(ctx, restaurants[0].id)
     dish = next(row for row in menu.dishes if row.veg_type == "veg")
+    assert mcp_module.get_menu(ctx, restaurants[0].id).matches == []
     cart = mcp_module.add_to_cart(ctx, dish.id, quantity=1)
     assert cart.items[0].dish_id == dish.id
     assert mcp_module.view_cart(ctx).items[0].dish_id == dish.id
@@ -290,6 +291,74 @@ def test_mcp_executes_all_eight_tools_against_real_isolated_database(real_api):
     assert tracked.status == "PLACED"
     cancelled = mcp_module.cancel_order(ctx, placed.order_id)
     assert cancelled.status == "CANCELLED"
+
+
+def test_dish_search_finds_recommendation_rows_and_restaurant_variants(real_api):
+    client = real_api
+    account = register(client, diet="nonveg", city="Hyderabad")
+    headers = {"Authorization": f"Bearer {account['token']}"}
+    recommendations = client.get(
+        "/api/recommendations/time", headers=headers,
+    )
+    assert recommendations.status_code == 200, recommendations.text
+    recommended = recommendations.json()["dishes"]
+    expected_examples = [
+        ("Masala Dosa (Large)", "Tiffin Hub 10", 409),
+        ("Crab Masala (Special)", "Spice Kitchen 16", 592),
+        ("Crab Masala (Large)", "Spice Kitchen 16", 395),
+        ("Hyderabadi Chicken Biryani (Combo)", "Urban Express 28", 409),
+    ]
+    for dish_name, restaurant_name, price in expected_examples:
+        assert any(
+            dish["name"] == dish_name and dish["restaurant_name"] == restaurant_name
+            and dish["price"] == price for dish in recommended
+        )
+
+    ctx = SimpleNamespace(headers={"authorization": f"Bearer {account['token']}"})
+    masala_matches = mcp_module.get_menu(ctx, dish_query="masala dosa").matches
+    assert any(
+        (row.name, row.restaurant_name, row.price)
+        == ("Masala Dosa (Large)", "Tiffin Hub 10", 409.0)
+        for row in masala_matches
+    )
+    assert all(row.city == "Hyderabad" for row in masala_matches)
+
+    biryani_matches = mcp_module.get_menu(ctx, dish_query="Hyderabadi Chicken Biryani").matches
+    assert any(
+        (row.name, row.restaurant_name, row.price)
+        == ("Hyderabadi Chicken Biryani (Combo)", "Urban Express 28", 409.0)
+        for row in biryani_matches
+    )
+
+    crab_matches = mcp_module.get_menu(ctx, dish_query="Crab Masala").matches
+    crab_options = {
+        (row.name, row.restaurant_name, row.price) for row in crab_matches
+    }
+    assert ("Crab Masala (Special)", "Spice Kitchen 16", 592.0) in crab_options
+    assert ("Crab Masala (Large)", "Spice Kitchen 16", 395.0) in crab_options
+
+    selected_restaurant = mcp_module.get_menu(
+        ctx, restaurant_id="Spice Kitchen 16", dish_query="Crab Masala",
+    )
+    assert {(row.name, row.price) for row in selected_restaurant.matches} >= {
+        ("Crab Masala (Special)", 592.0), ("Crab Masala (Large)", 395.0),
+    }
+
+    vegetarian = register(client, diet="veg", city="Hyderabad")
+    vegetarian_ctx = SimpleNamespace(headers={"authorization": f"Bearer {vegetarian['token']}"})
+    assert mcp_module.get_menu(vegetarian_ctx, dish_query="Crab Masala").matches == []
+
+    shellfish_sensitive = register(
+        client, diet="nonveg", city="Hyderabad", allergens=["shellfish"],
+    )
+    allergy_ctx = SimpleNamespace(headers={"authorization": f"Bearer {shellfish_sensitive['token']}"})
+    assert mcp_module.get_menu(allergy_ctx, dish_query="Crab Masala").matches == []
+
+    bengaluru = register(client, diet="nonveg", city="Bengaluru")
+    bengaluru_ctx = SimpleNamespace(headers={"authorization": f"Bearer {bengaluru['token']}"})
+    city_matches = mcp_module.get_menu(bengaluru_ctx, dish_query="Crab Masala").matches
+    assert all(row.city == "Bengaluru" for row in city_matches)
+    assert not any(row.restaurant_name == "Spice Kitchen 16" for row in city_matches)
 
 
 def test_high_value_order_requires_explicit_confirmation(real_api):

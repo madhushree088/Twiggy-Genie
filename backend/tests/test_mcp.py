@@ -85,6 +85,13 @@ def test_mcp_sdk_validates_tool_inputs():
     assert search_arguments.model_validate({"max_price": 5}).max_price == 5
     schema_text = str(tools["search_restaurants"].parameters)
     assert "price band" in schema_text and "not a rupee amount" in schema_text
+    menu_arguments = tools["get_menu"].fn_metadata.arg_model
+    assert menu_arguments.model_validate({"restaurant_id": "R1"}).restaurant_id == "R1"
+    dish_query = menu_arguments.model_validate({"dish_query": "crab masala"})
+    assert dish_query.dish_query == "crab masala"
+    assert menu_arguments.model_validate({
+        "dish_query": "crab masala", "restaurant_id": "Spice Kitchen 16",
+    }).restaurant_id == "Spice Kitchen 16"
 
 
 class FakeDb:

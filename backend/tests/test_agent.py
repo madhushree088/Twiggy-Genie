@@ -14,6 +14,8 @@ from src.agent.graph import (
     _preview_text,
     _safe_exception_message,
     _sanitize_catalog,
+    _empty_tool_result,
+    _menu_match_ids,
     _tool_signature,
     _explicit_search_fallback,
     _model_request_token_estimate,
@@ -31,6 +33,18 @@ class _ReplyModel:
 
     async def ainvoke(self, _messages):
         return AIMessage(content="I can help find that.")
+
+
+def test_restaurant_menu_dishes_remain_available_with_empty_dish_query_matches():
+    menu = {
+        "restaurant_id": "R1",
+        "restaurant_name": "Tiffin Hub",
+        "dishes": [{"id": "D-MASALA", "name": "Masala Dosa"}],
+        "matches": [],
+    }
+
+    assert _menu_match_ids(menu, ["masala", "dosa"]) == ["D-MASALA"]
+    assert _empty_tool_result("get_menu", menu) is False
 
 
 def test_compiled_model_node_registers_langgraph_config_injection():
@@ -165,6 +179,352 @@ def test_standalone_restaurant_search_uses_one_fake_model_call(monkeypatch):
     assert [call[0] for call in gateway.calls] == ["search_restaurants"]
     assert "Green Cafe" in result["response"]
     assert "Meat House" not in result["response"]
+
+
+@pytest.mark.parametrize(("message", "matches"), [
+    ("one masala dosa make order", [
+        {"id": "D-MASALA-LARGE", "name": "Masala Dosa (Large)",
+         "restaurant_id": "R010", "restaurant_name": "Tiffin Hub 10",
+         "city": "Hyderabad", "price": 409, "veg_type": "veg",
+         "jain_friendly": False, "spice_level": 1, "allergens": []},
+    ]),
+    ("I want one crab Masala", [
+        {"id": "D-CRAB-SPECIAL", "name": "Crab Masala (Special)",
+         "restaurant_id": "R016", "restaurant_name": "Spice Kitchen 16",
+         "city": "Hyderabad", "price": 592, "veg_type": "nonveg",
+         "jain_friendly": False, "spice_level": 2, "allergens": []},
+        {"id": "D-CRAB-LARGE", "name": "Crab Masala (Large)",
+         "restaurant_id": "R016", "restaurant_name": "Spice Kitchen 16",
+         "city": "Hyderabad", "price": 395, "veg_type": "nonveg",
+         "jain_friendly": False, "spice_level": 2, "allergens": []},
+    ]),
+    ("I want Hyderabadi Chicken Biryani", [
+        {"id": "D-HYDERABADI-BIRYANI", "name": "Hyderabadi Chicken Biryani (Combo)",
+         "restaurant_id": "R028", "restaurant_name": "Urban Express 28",
+         "city": "Hyderabad", "price": 409, "veg_type": "nonveg",
+         "jain_friendly": False, "spice_level": 3, "allergens": []},
+    ]),
+])
+def test_direct_dish_requests_search_real_menu_without_groq_or_ordering(message, matches):
+    class UnusedModel:
+        def bind_tools(self, _tools):
+            pytest.fail("a direct database dish search should not call Groq")
+
+    class DishGateway:
+        def __init__(self):
+            self.calls = []
+
+        async def list_tools(self, _token):
+            return [SimpleNamespace(
+                name=name, description=name,
+                input_schema={"type": "object", "properties": {}},
+            ) for name in TOOL_NAMES]
+
+        async def call_tool(self, _token, name, arguments):
+            self.calls.append((name, arguments))
+            assert name == "get_menu"
+            assert arguments == {
+                "dish_query": (
+                    "masala dosa" if "dosa" in message.casefold()
+                    else "crab masala" if "crab" in message.casefold()
+                    else "chicken biryani"
+                ),
+            }
+            return SimpleNamespace(is_error=False, structured_content={
+                "restaurant_id": None, "restaurant_name": None, "dishes": [],
+                "matches": matches,
+            }, content=[])
+
+    gateway = DishGateway()
+    result = asyncio.run(AgentService(UnusedModel(), gateway=gateway).respond(
+        user_id="user-dish-search", access_token="fake-token", thread_id="dish-search",
+        message=message,
+        profile={"diet": "nonveg", "allergens": [], "city": "Hyderabad", "budget": 1000},
+    ))
+
+    assert len(gateway.calls) == 1
+    assert any(match["restaurant_name"] in result["response"] for match in matches)
+    assert all(str(match["price"]) in result["response"] for match in matches)
+    assert result["pending_confirmation"] is None
+    assert not any(call[0] in {"add_to_cart", "preview_order", "place_order"} for call in gateway.calls)
+
+
+def test_restaurant_follow_up_rechecks_requested_dish_and_shows_variant_prices():
+    class SelectingModel:
+        def bind_tools(self, _tools):
+            return self
+
+        async def ainvoke(self, messages):
+            assert any("Crab Masala (Special)" in str(message.content) for message in messages)
+            return AIMessage(content="", tool_calls=[{
+                "name": "get_menu",
+                "args": {"dish_query": "crab masala", "restaurant_id": "Spice Kitchen 16"},
+                "id": "selected-restaurant-search", "type": "tool_call",
+            }])
+
+    class DishGateway:
+        def __init__(self):
+            self.calls = []
+
+        async def list_tools(self, _token):
+            return [SimpleNamespace(
+                name=name, description=name,
+                input_schema={"type": "object", "properties": {}},
+            ) for name in TOOL_NAMES]
+
+        async def call_tool(self, _token, name, arguments):
+            self.calls.append((name, arguments))
+            assert name == "get_menu"
+            return SimpleNamespace(is_error=False, structured_content={
+                "restaurant_id": None, "restaurant_name": None, "dishes": [],
+                "matches": [
+                    {"id": "D-CRAB-SPECIAL", "name": "Crab Masala (Special)",
+                     "restaurant_id": "R016", "restaurant_name": "Spice Kitchen 16",
+                     "city": "Hyderabad", "price": 592, "veg_type": "nonveg",
+                     "jain_friendly": False, "spice_level": 2, "allergens": []},
+                    {"id": "D-CRAB-LARGE", "name": "Crab Masala (Large)",
+                     "restaurant_id": "R016", "restaurant_name": "Spice Kitchen 16",
+                     "city": "Hyderabad", "price": 395, "veg_type": "nonveg",
+                     "jain_friendly": False, "spice_level": 2, "allergens": []},
+                ],
+            }, content=[])
+
+    gateway = DishGateway()
+    service = AgentService(SelectingModel(), gateway=gateway)
+    profile = {"diet": "nonveg", "allergens": [], "city": "Hyderabad", "budget": 1000}
+    first = asyncio.run(service.respond(
+        user_id="user-crab-follow-up", access_token="fake-token", thread_id="crab-follow-up",
+        message="I want one crab Masala", profile=profile,
+    ))
+    assert "Crab Masala (Special)" in first["response"]
+    result = asyncio.run(service.respond(
+        user_id="user-crab-follow-up", access_token="fake-token", thread_id="crab-follow-up",
+        message="Spice Kitchen 16", profile=profile,
+    ))
+
+    assert gateway.calls == [
+        ("get_menu", {"dish_query": "crab masala"}),
+        ("get_menu", {"dish_query": "crab masala", "restaurant_id": "Spice Kitchen 16"}),
+    ]
+    assert "Crab Masala (Special)" in result["response"]
+    assert "Crab Masala (Large)" in result["response"]
+    assert "₹592" in result["response"] and "₹395" in result["response"]
+    assert "Which one would you like?" in result["response"]
+    assert result["pending_confirmation"] is None
+
+
+@pytest.mark.parametrize("selection,expected_id,quantity", [
+    ("1 make order", "D-MASALA-SPECIAL", 1),
+    ("Masala Dosa (Special) — Tadka Junction 29 — ₹286 make order", "D-MASALA-SPECIAL", 1),
+    ("2 add this, order 3", "D-MASALA-REGULAR", 3),
+])
+def test_pending_dish_choice_adds_original_id_once_and_never_checks_out(selection, expected_id, quantity):
+    matches = [
+        {"id": "D-MASALA-SPECIAL", "name": "Masala Dosa (Special)",
+         "restaurant_id": "R29", "restaurant_name": "Tadka Junction 29", "price": 286,
+         "city": "Hyderabad", "veg_type": "veg", "jain_friendly": False,
+         "spice_level": 1, "allergens": []},
+        {"id": "D-MASALA-REGULAR", "name": "Masala Dosa", "restaurant_id": "R31",
+         "restaurant_name": "Tiffin House", "price": 199, "city": "Hyderabad",
+         "veg_type": "veg", "jain_friendly": False, "spice_level": 1, "allergens": []},
+    ]
+
+    class Gateway:
+        def __init__(self):
+            self.calls = []
+            self.cart_items = []
+
+        async def list_tools(self, _token):
+            return [SimpleNamespace(name=name, description=name,
+                                    input_schema={"type": "object", "properties": {}})
+                    for name in TOOL_NAMES]
+
+        async def call_tool(self, token, name, arguments):
+            self.calls.append((token, name, arguments))
+            if name == "get_menu":
+                return SimpleNamespace(is_error=False, structured_content={"matches": matches}, content=[])
+            if name == "add_to_cart":
+                dish = next(item for item in matches if item["id"] == arguments["dish_id"])
+                line = {"dish_id": dish["id"], "name": dish["name"],
+                        "restaurant_name": dish["restaurant_name"],
+                        "quantity": arguments["quantity"], "unit_price": dish["price"],
+                        "line_total": dish["price"] * arguments["quantity"]}
+                self.cart_items = [line]
+                return SimpleNamespace(is_error=False, structured_content={"items": self.cart_items}, content=[])
+            if name == "view_cart":
+                return SimpleNamespace(is_error=False, structured_content={"items": self.cart_items}, content=[])
+            pytest.fail(f"unexpected tool call: {name}")
+
+    class UnusedModel:
+        def bind_tools(self, _tools):
+            pytest.fail("selection resolution should not call the model")
+
+    gateway = Gateway()
+    service = AgentService(UnusedModel(), gateway=gateway)
+    profile = {"diet": "veg", "allergens": [], "city": "Hyderabad", "budget": 1000}
+    async def flow():
+        await service.respond(user_id="u-1", access_token="auth-user-1", thread_id="t-1",
+                              message="one masala dosa", profile=profile)
+        added = await service.respond(user_id="u-1", access_token="auth-user-1", thread_id="t-1",
+                                      message=selection, profile=profile)
+        repeated = await service.respond(user_id="u-1", access_token="auth-user-1", thread_id="t-1",
+                                         message="I want this item, make order", profile=profile)
+        return added, repeated
+
+    added, repeated = asyncio.run(flow())
+    cart_calls = [call for call in gateway.calls if call[1] == "add_to_cart"]
+    assert len(cart_calls) == 1
+    assert cart_calls[0] == ("auth-user-1", "add_to_cart", {"dish_id": expected_id, "quantity": quantity})
+    assert "₹" in added["response"] and "cart" in added["response"]
+    assert "already in your cart" in repeated["response"]
+    assert not any(name in {"get_menu", "preview_order", "place_order"}
+                   for _token, name, _arguments in gateway.calls[1:])
+
+
+def test_selected_dish_add_confirmation_uses_current_cart_price_after_price_change():
+    class Gateway:
+        def __init__(self):
+            self.calls = []
+
+        async def list_tools(self, _token):
+            return [SimpleNamespace(name=name, description=name,
+                                    input_schema={"type": "object", "properties": {}})
+                    for name in TOOL_NAMES]
+
+        async def call_tool(self, _token, name, arguments):
+            self.calls.append((name, arguments))
+            if name == "get_menu":
+                return SimpleNamespace(is_error=False, structured_content={"matches": [{
+                    "id": "D-PRICE", "name": "Masala Dosa", "restaurant_name": "Tadka Junction",
+                    "price": 250,
+                }]}, content=[])
+            if name == "add_to_cart":
+                return SimpleNamespace(is_error=False, structured_content={"items": [{
+                    "dish_id": "D-PRICE", "name": "Masala Dosa", "restaurant_name": "Tadka Junction",
+                    "quantity": 2, "unit_price": 275, "line_total": 550,
+                }]}, content=[])
+            pytest.fail(f"unexpected tool call: {name}")
+
+    class UnusedModel:
+        def bind_tools(self, _tools):
+            pytest.fail("dish selection should resolve without the model")
+
+    gateway = Gateway()
+    service = AgentService(UnusedModel(), gateway=gateway)
+    profile = {"diet": "veg", "allergens": [], "city": "Hyderabad", "budget": 1000}
+    async def flow():
+        await service.respond(user_id="price-user", access_token="price-token", thread_id="price-thread",
+                              message="masala dosa", profile=profile)
+        return await service.respond(user_id="price-user", access_token="price-token", thread_id="price-thread",
+                                     message="1 order 2", profile=profile)
+
+    result = asyncio.run(flow())
+    assert ("add_to_cart", {"dish_id": "D-PRICE", "quantity": 2}) in gateway.calls
+    assert "₹275.00 each" in result["response"]
+    assert "₹550.00 for this addition" in result["response"]
+    assert "earlier menu quote was ₹250.00" in result["response"]
+
+
+def test_explicit_additional_quantity_is_allowed_after_duplicate_check():
+    class Gateway:
+        def __init__(self):
+            self.calls = []
+            self.quantity = 0
+
+        async def list_tools(self, _token):
+            return [SimpleNamespace(name=name, description=name,
+                                    input_schema={"type": "object", "properties": {}})
+                    for name in TOOL_NAMES]
+
+        async def call_tool(self, _token, name, arguments):
+            self.calls.append((name, arguments))
+            if name == "get_menu":
+                return SimpleNamespace(is_error=False, structured_content={"matches": [{
+                    "id": "D-MORE", "name": "Masala Dosa", "restaurant_name": "Tadka Junction", "price": 250,
+                }]}, content=[])
+            if name == "add_to_cart":
+                self.quantity += arguments["quantity"]
+                return SimpleNamespace(is_error=False, structured_content={"items": [{
+                    "dish_id": "D-MORE", "name": "Masala Dosa", "restaurant_name": "Tadka Junction",
+                    "quantity": self.quantity, "unit_price": 250, "line_total": 250 * self.quantity,
+                }]}, content=[])
+            if name == "view_cart":
+                return SimpleNamespace(is_error=False, structured_content={"items": [{
+                    "dish_id": "D-MORE", "quantity": self.quantity, "unit_price": 250,
+                    "line_total": 250 * self.quantity,
+                }]}, content=[])
+            pytest.fail(f"unexpected tool call: {name}")
+
+    gateway = Gateway()
+    service = AgentService(_ReplyModel(), gateway=gateway)
+    profile = {"diet": "veg", "allergens": [], "city": "Hyderabad", "budget": 1000}
+
+    async def flow():
+        await service.respond(user_id="more-user", access_token="more-token", thread_id="more-thread",
+                              message="masala dosa", profile=profile)
+        await service.respond(user_id="more-user", access_token="more-token", thread_id="more-thread",
+                              message="1 make order", profile=profile)
+        return await service.respond(user_id="more-user", access_token="more-token", thread_id="more-thread",
+                                     message="add 2 more", profile=profile)
+
+    result = asyncio.run(flow())
+    additions = [arguments["quantity"] for name, arguments in gateway.calls if name == "add_to_cart"]
+    assert additions == [1, 2]
+    assert "2 × Masala Dosa" in result["response"]
+    assert "₹500.00 for this addition" in result["response"]
+
+
+def test_new_dish_search_replaces_pending_dish_choices():
+    from src.agent.graph import _dedupe_dishes
+
+    choices = [{"id": "D1", "name": "Masala Dosa"},
+               {"id": "D1", "name": "duplicate"},
+               {"id": "D2", "name": "Masala Dosa (Special)"}]
+    assert [dish["id"] for dish in _dedupe_dishes(choices)] == ["D1", "D2"]
+
+
+def test_pending_dish_results_are_scoped_by_authenticated_user_and_thread():
+    dishes = {
+        "dosa": {"id": "D-DOSA", "name": "Masala Dosa", "restaurant_name": "Tadka Junction", "price": 286},
+        "idli": {"id": "D-IDLI", "name": "Idli Sambar", "restaurant_name": "Tadka Junction", "price": 120},
+    }
+
+    class Gateway:
+        def __init__(self):
+            self.calls = []
+
+        async def list_tools(self, _token):
+            return [SimpleNamespace(name=name, description=name,
+                                    input_schema={"type": "object", "properties": {}})
+                    for name in TOOL_NAMES]
+
+        async def call_tool(self, token, name, arguments):
+            self.calls.append((token, name, arguments))
+            if name == "get_menu":
+                key = "idli" if "idli" in arguments["dish_query"] else "dosa"
+                return SimpleNamespace(is_error=False, structured_content={"matches": [dishes[key]]}, content=[])
+            return SimpleNamespace(is_error=False, structured_content={"items": []}, content=[])
+
+    gateway = Gateway()
+    service = AgentService(_ReplyModel(), gateway=gateway)
+    profile = {"diet": "veg", "allergens": [], "city": "Hyderabad", "budget": 1000}
+
+    async def flow():
+        await service.respond(user_id="u-1", access_token="token-1", thread_id="shared-thread",
+                              message="masala dosa", profile=profile)
+        await service.respond(user_id="u-1", access_token="token-1", thread_id="shared-thread",
+                              message="idli sambar", profile=profile)
+        selected = await service.respond(user_id="u-1", access_token="token-1", thread_id="shared-thread",
+                                         message="1 add this", profile=profile)
+        isolated = await service.respond(user_id="u-2", access_token="token-2", thread_id="shared-thread",
+                                         message="1 add this", profile=profile)
+        return selected, isolated
+
+    selected, isolated = asyncio.run(flow())
+    assert any(call == ("token-1", "add_to_cart", {"dish_id": "D-IDLI", "quantity": 1})
+               for call in gateway.calls)
+    assert not any(call[0] == "token-2" and call[1] == "add_to_cart" for call in gateway.calls)
+    assert "couldn't" in isolated["response"] or "help" in isolated["response"].casefold()
 
 
 class _PreviewGateway:
@@ -685,6 +1045,11 @@ def test_intent_15_reports_no_matching_dish_after_three_distinct_menus():
         async def call_tool(self, _token, name, arguments):
             self.calls.append(name)
             assert name == "get_menu"
+            if "dish_query" in arguments:
+                assert arguments == {"dish_query": "chicken biryani"}
+                return SimpleNamespace(is_error=False, structured_content={
+                    "restaurant_id": None, "restaurant_name": None, "dishes": [], "matches": [],
+                }, content=[])
             return SimpleNamespace(is_error=False, structured_content={
                 "restaurant_id": arguments["restaurant_id"], "restaurant_name": "Delhi kitchen",
                 "dishes": [{"id": f"D-{arguments['restaurant_id']}", "name": "Chicken Kathi Roll"}],
@@ -707,11 +1072,17 @@ def test_intent_15_reports_no_matching_dish_after_three_distinct_menus():
         if result["stop_after_tools"]:
             break
 
-    assert gateway.calls == ["get_menu", "get_menu", "get_menu"]
+    assert gateway.calls == ["get_menu", "get_menu", "get_menu", "get_menu"]
     assert result["stop_after_tools"] is True
-    assert "couldn't find chicken biryani" in result["response_text"]
+    assert "couldn't find a matching dish for chicken biryani" in result["response_text"]
     assert "haven't added anything" in result["response_text"]
-    assert all(event["arguments"].get("restaurant_id") for event in trace if event["name"] == "get_menu")
+    assert all(
+        event["arguments"].get("restaurant_id")
+        for event in trace
+        if event["name"] == "get_menu" and "dish_query" not in event["arguments"]
+    )
+    assert trace[-1]["name"] == "get_menu" and trace[-1]["success"] is True
+    assert trace[-1]["arguments"] == {"dish_query": "chicken biryani"}
     assert not any(event["name"] in {"add_to_cart", "preview_order"} and event.get("executed") for event in trace)
 
 
@@ -749,6 +1120,11 @@ def test_intent_15_recovers_from_rupee_as_price_band_and_keeps_searching():
             if name == "search_restaurants":
                 return SimpleNamespace(is_error=False, structured_content=[{"id": "R093"}], content=[])
             if name == "get_menu":
+                if "dish_query" in arguments:
+                    assert arguments == {"dish_query": "chicken biryani"}
+                    return SimpleNamespace(is_error=False, structured_content={
+                        "restaurant_id": None, "restaurant_name": None, "dishes": [], "matches": [],
+                    }, content=[])
                 return SimpleNamespace(is_error=False, structured_content={
                     "restaurant_id": arguments["restaurant_id"], "restaurant_name": "Delhi kitchen",
                     "dishes": [{"id": "D1", "name": "Butter Chicken"}],
@@ -787,9 +1163,9 @@ def test_intent_15_recovers_from_rupee_as_price_band_and_keeps_searching():
             assert blocked["stop_after_tools"] is False
 
     assert [name for name, _args in gateway.calls].count("search_restaurants") == 2
-    assert [name for name, _args in gateway.calls].count("get_menu") == 3
+    assert [name for name, _args in gateway.calls].count("get_menu") == 4
     assert not any(name in {"add_to_cart", "preview_order"} for name, _args in gateway.calls)
-    assert "couldn't find chicken biryani" in result["response_text"]
+    assert "couldn't find a matching dish for chicken biryani" in result["response_text"]
     assert result["stop_after_tools"] is True
 
 
@@ -863,7 +1239,12 @@ def test_preview_verifies_successfully_added_dish_in_cart_first():
     assert next(event for event in result["tool_trace"] if event["name"] == "view_cart")["cart_verified"] is True
 
 
-def test_compiled_model_node_callable_runs_with_langgraph_state_and_config():
+def test_compiled_model_node_callable_runs_with_langgraph_state_and_config(monkeypatch):
+    from src.agent import graph as graph_module
+    monkeypatch.setattr(
+        graph_module, "model_request_policy",
+        ModelRequestPolicy(min_interval=0),
+    )
     service = AgentService(_ReplyModel(), gateway=object())
     node = service.graph.nodes["model"].bound
     coroutine = node.afunc(

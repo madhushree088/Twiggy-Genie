@@ -141,7 +141,7 @@ Restaurant price filters are integer price bands from 1 (lowest) to 5 (highest),
 
 ## AI agent and LangGraph workflow
 
-`backend/src/agent/graph.py` defines a LangGraph state machine with model, MCP-tools, and order-confirmation nodes. The workflow lists available MCP tools, checks that the server exposes the expected eight tool names, and routes model tool calls through the remote MCP gateway. The backend can stream graph activity and tool traces to the frontend using SSE. Groq is configured by `GROQ_API_KEY`; the configured model can be selected with `GROQ_MODEL`.
+`backend/src/agent/graph.py` defines a LangGraph state machine with model, MCP-tools, and order-confirmation nodes. The workflow lists available MCP tools, checks that the server exposes the expected eight tool names, and routes model tool calls through the remote MCP gateway. Named dish requests use a profile-city-scoped `get_menu` query before Genie reports availability; result variants include restaurant and price. The backend can stream graph activity and tool traces to the frontend using SSE. Groq is configured by `GROQ_API_KEY`; the configured model can be selected with `GROQ_MODEL`.
 
 Conversation checkpointing uses LangGraph’s in-memory `MemorySaver`; it is not durable database-backed chat history. Thread identifiers are scoped with the authenticated user ID. The browser separately stores the visible transcript for its current session.
 
@@ -152,7 +152,7 @@ The MCP server is defined in `backend/src/mcp_server.py` and mounted by `backend
 | Tool | Purpose |
 |---|---|
 | `search_restaurants` | Search the catalogue by city, cuisine, vegetarian availability, price band, and rating. |
-| `get_menu` | Retrieve a restaurant’s menu. |
+| `get_menu` | Retrieve a restaurant’s menu, or search open menus in the authenticated user's city with `dish_query`; results honor profile dietary/allergen restrictions and include dish variants, restaurants, and prices. |
 | `add_to_cart` | Add a dish or use the supported replacement behavior for a cart line. |
 | `view_cart` | Read the authenticated user’s cart. |
 | `preview_order` | Validate the cart and create a time-limited confirmation. |
