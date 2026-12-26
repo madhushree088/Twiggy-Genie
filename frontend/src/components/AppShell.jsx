@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { Bot, House, Menu, ShoppingBag, UserRound, X, ClipboardList, Settings } from 'lucide-react';
 import { Brand } from './Brand';
 import { api, explainError } from '../lib/api';
+import { cartItemCount } from '../lib/cartCount';
 import { useSession } from '../lib/session';
 
 const navItems = [
@@ -20,16 +21,31 @@ export function AppShell() {
   const [cartError, setCartError] = useState('');
   const location = useLocation();
 
+  const updateCart = useCallback((data) => {
+    setCart(data);
+    setCartError('');
+  }, []);
+  const refreshCart = useCallback(async () => {
+    try {
+      const data = await api.cart(token);
+      updateCart(data);
+      return data;
+    } catch (error) {
+      setCartError(explainError(error));
+      return null;
+    }
+  }, [token, updateCart]);
+
   useEffect(() => {
     let active = true;
-    api.cart(token).then((data) => { if (active) { setCart(data); setCartError(''); } })
+    api.cart(token).then((data) => { if (active) updateCart(data); })
       .catch((error) => active && setCartError(explainError(error)));
     return () => { active = false; };
-  }, [token, location.pathname]);
+  }, [token, location.pathname, updateCart]);
 
   useEffect(() => { setMenuOpen(false); }, [location.pathname]);
 
-  const count = cart?.items?.reduce((sum, item) => sum + item.quantity, 0) || 0;
+  const count = cartItemCount(cart);
   const activeNav = (to) => location.pathname === to || (to === '/home' && location.pathname.startsWith('/restaurant/'));
 
   return <div className="app-shell">
@@ -69,7 +85,7 @@ export function AppShell() {
           <NavLink to="/cart" className={({ isActive }) => `mobile-link ${isActive ? 'is-active' : ''}`}><ShoppingBag size={18} />My cart <span className="mobile-cart-number">{count}</span></NavLink>
         </nav>}
       </header>
-      <main className="main-content"><Outlet context={{ cart, cartError }} /></main>
+      <main className="main-content"><Outlet context={{ cart, cartError, refreshCart, updateCart }} /></main>
       <footer className="site-footer"><div><Brand compact /><span>Thoughtful food, with a little magic.</span></div><small>Session for {profile?.city || 'your city'}</small></footer>
     </div>
     <nav className="bottom-nav" aria-label="Mobile navigation">

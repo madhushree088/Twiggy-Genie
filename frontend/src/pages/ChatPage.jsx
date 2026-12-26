@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useOutletContext } from 'react-router-dom';
 import { ArrowRight, Bot, Mic, MicOff, MoreVertical, RotateCcw, Send, ShieldCheck, Square, Volume2, VolumeX } from 'lucide-react';
 import { Alert, Spinner } from '../components/Ui';
 import { api, explainError } from '../lib/api';
@@ -10,6 +10,7 @@ import { createSpeechRecognition, getSpeechSynthesis, selectSpeechVoice, speechL
 const starters = ['Find a cozy vegetarian dinner nearby', 'Show me something mild and filling', 'What can I order without peanuts?'];
 export function ChatPage() {
   const { token, threadId, profile, syncPreferenceMemory } = useSession();
+  const { refreshCart } = useOutletContext();
   const { settings, updateSetting } = useSettings();
   const historyKey = `twiggy.chat.${threadId}`;
   const voiceLanguage = settings.language;
@@ -147,6 +148,9 @@ export function ChatPage() {
         }
       });
       const response = result.response || 'I could not complete that request.';
+      const cartChanged = (result.tool_trace || []).some((item) =>
+        item.executed && item.success && ['add_to_cart', 'place_order'].includes(item.name));
+      if (cartChanged) await refreshCart();
       setMessages((items) => [...items, { role: 'assistant', text: response }]);
       setTrace(result.tool_trace || []);
       speakFinalResponse(response);

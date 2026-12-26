@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useOutletContext, useParams } from 'react-router-dom';
 import {
   ArrowLeft, Check, Clock3, Flame, MapPin, Minus, Plus, Search, ShieldCheck, Sparkles, Star,
 } from 'lucide-react';
@@ -22,6 +22,7 @@ function categoryLabel(type) {
 export function RestaurantPage() {
   const { restaurantId } = useParams();
   const { token, profile } = useSession();
+  const { updateCart } = useOutletContext();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -73,7 +74,8 @@ export function RestaurantPage() {
     setMessage('');
     setError('');
     try {
-      await api.addCartItem(token, dish.id, quantity);
+      const updatedCart = await api.addCartItem(token, dish.id, quantity);
+      updateCart(updatedCart);
       setMessage(`${quantity} × ${dish.name} added to your cart.`);
       setQuantities((current) => ({ ...current, [dish.id]: 1 }));
     } catch (requestError) {

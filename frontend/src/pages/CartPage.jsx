@@ -7,11 +7,11 @@ import { useSession } from '../lib/session';
 import { money, photoFor } from '../lib/food';
 
 export function CartPage() {
-  const { token } = useSession(); const { cart: shellCart } = useOutletContext();
+  const { token } = useSession(); const { cart: shellCart, updateCart } = useOutletContext();
   const [cart, setCart] = useState(shellCart); const [loading, setLoading] = useState(!shellCart); const [error, setError] = useState(''); const [busy, setBusy] = useState('');
-  const refresh = useCallback(async () => { try { const next = await api.cart(token); setCart(next); setError(''); } catch (e) { setError(explainError(e)); } finally { setLoading(false); } }, [token]);
+  const refresh = useCallback(async () => { try { const next = await api.cart(token); setCart(next); updateCart(next); setError(''); } catch (e) { setError(explainError(e)); } finally { setLoading(false); } }, [token, updateCart]);
   useEffect(() => { refresh(); }, [refresh]);
-  async function setQuantity(item, quantity) { setBusy(item.dish_id); try { if (quantity <= 0) await api.removeCartItem(token, item.dish_id); else await api.updateCartItem(token, item.dish_id, quantity); await refresh(); } catch (e) { setError(explainError(e)); } finally { setBusy(''); } }
+  async function setQuantity(item, quantity) { setBusy(item.dish_id); try { const next = quantity <= 0 ? await api.removeCartItem(token, item.dish_id) : await api.updateCartItem(token, item.dish_id, quantity); setCart(next); updateCart(next); setError(''); } catch (e) { setError(explainError(e)); } finally { setBusy(''); } }
   if (loading) return <div className="loading-card"><Spinner label="Loading your cart" /></div>;
   return <div className="page-stack cart-page"><SectionHeading eyebrow="Your picks" title="Your cart" description="Take a moment to make sure everything looks right." />
     <Alert>{error}</Alert>

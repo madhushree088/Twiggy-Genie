@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useOutletContext } from 'react-router-dom';
 import { ArrowLeft, CheckCircle2, Clock3, ShieldCheck } from 'lucide-react';
 import { Alert, SectionHeading, Spinner } from '../components/Ui';
 import { api, explainError } from '../lib/api';
@@ -8,9 +8,10 @@ import { useSession } from '../lib/session';
 
 export function PreviewPage() {
   const { token, profile, rememberOrder } = useSession(); const navigate = useNavigate();
+  const { refreshCart } = useOutletContext();
   const [preview, setPreview] = useState(null); const [loading, setLoading] = useState(true); const [error, setError] = useState(''); const [checked, setChecked] = useState(false); const [placing, setPlacing] = useState(false); const [placed, setPlaced] = useState(null);
   useEffect(() => { let active = true; api.previewOrder(token).then((result) => active && setPreview(result)).catch((e) => active && setError(explainError(e))).finally(() => active && setLoading(false)); return () => { active = false; }; }, [token]);
-  async function place() { if (!preview?.confirmation_id || (preview.requires_additional_confirmation && !checked) || placing) return; setPlacing(true); setError(''); try { const order = await api.placeOrder(token, preview.confirmation_id, checked); setPlaced(order); rememberOrder(order); } catch (e) { setError(explainError(e)); } finally { setPlacing(false); } }
+  async function place() { if (!preview?.confirmation_id || (preview.requires_additional_confirmation && !checked) || placing) return; setPlacing(true); setError(''); try { const order = await api.placeOrder(token, preview.confirmation_id, checked); setPlaced(order); rememberOrder(order); await refreshCart(); } catch (e) { setError(explainError(e)); } finally { setPlacing(false); } }
   if (loading) return <div className="loading-card"><Spinner label="Preparing your order preview" /></div>;
   if (placed) return <div className="page-stack"><section className="success-panel"><CheckCircle2 size={42} /><span className="eyebrow">Order placed</span><h1>Thank you. Your order is in.</h1><p>Order ID <strong>{placed.order_id}</strong></p><p>Track its status from My orders.</p><button className="button button-primary" onClick={() => navigate('/orders')}>View order <span aria-hidden="true">→</span></button></section></div>;
   return <div className="page-stack checkout-page"><Link to="/cart" className="back-link"><ArrowLeft size={16} /> Back to cart</Link><SectionHeading eyebrow="One last look" title="Order preview" description="Nothing is placed until you choose to confirm below." />
