@@ -12,6 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.responses import JSONResponse
 from fastapi.responses import StreamingResponse
+from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError
@@ -565,4 +566,22 @@ from src.commerce import router as commerce_router
 from src.mcp_server import mcp_server
 
 app.include_router(commerce_router)
-app.mount("/", mcp_server.streamable_http_app())
+app.mount(
+    "/",
+    mcp_server.streamable_http_app(
+        transport_security=TransportSecuritySettings(
+            enable_dns_rebinding_protection=True,
+            allowed_hosts=[
+                "localhost:*",
+                "127.0.0.1:*",
+                "[::1]:*",
+                "twiggy-genie-7d68.onrender.com",
+            ],
+            allowed_origins=[
+                "http://localhost:*",
+                "http://127.0.0.1:*",
+                "http://[::1]:*",
+            ],
+        )
+    ),
+)

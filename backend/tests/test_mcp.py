@@ -3,7 +3,9 @@ import uuid
 
 import pytest
 from fastapi import HTTPException
+from mcp.server.transport_security import TransportSecurityMiddleware
 from pydantic import ValidationError
+from starlette.requests import Request
 
 import src.mcp_server as mcp_module
 from src.main import DishResponse, MenuResponse, app
@@ -23,6 +25,48 @@ def test_exactly_eight_typed_tools_are_registered_and_mounted():
     assert all(tool.context_kwarg == "ctx" for tool in tools)
     mount = next(route for route in app.routes if getattr(route, "path", None) in {"", "/"})
     assert "/mcp" in {getattr(route, "path", None) for route in mount.app.routes}
+
+
+@pytest.mark.asyncio
+async def test_mcp_transport_security_allows_render_and_rejects_unlisted_hosts():
+    settings = mcp_module.mcp_server.session_manager.security_settings
+    assert settings.enable_dns_rebinding_protection is True
+    assert settings.allowed_hosts == [
+        "localhost:*",
+        "127.0.0.1:*",
+        "[::1]:*",
+        "twiggy-genie-7d68.onrender.com",
+    ]
+    middleware = TransportSecurityMiddleware(settings)
+
+    def request_for(host):
+        return Request({
+            "type": "http",
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "https",
+            "path": "/mcp",
+            "raw_path": b"/mcp",
+            "query_string": b"",
+            "root_path": "",
+            "headers": [
+                (b"host", host.encode("ascii")),
+                (b"content-type", b"application/json"),
+            ],
+            "client": ("127.0.0.1", 12345),
+            "server": ("localhost", 443),
+        })
+
+    allowed = await middleware.validate_request(
+        request_for("twiggy-genie-7d68.onrender.com"), is_post=True
+    )
+    rejected = await middleware.validate_request(
+        request_for("attacker.example"), is_post=True
+    )
+
+    assert allowed is None
+    assert rejected is not None
+    assert rejected.status_code == 421
 
 
 def test_mcp_sdk_validates_tool_inputs():
