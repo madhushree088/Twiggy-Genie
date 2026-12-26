@@ -20,16 +20,15 @@ Choosing food involves balancing location, cuisine, budget, dietary needs, and a
 - Per-profile soft preference memory for favorite cuisines/dishes, spice preference, and other food preferences.
 - Responsive React UI, browser-persisted appearance/voice settings, optional browser alerts for order-status changes, and a shared cart quantity badge.
 
-## Screenshots
+## Application Screenshots
 
-Screenshots are placeholders; add current captures before presenting or publishing the project.
-
-| Screen | Screenshot |
+| | |
 |---|---|
-| Welcome, login, and registration | *Screenshot placeholder* |
-| Discover and restaurant menu | *Screenshot placeholder* |
-| Genie chat and cart | *Screenshot placeholder* |
-| Checkout and order history | *Screenshot placeholder* |
+| ![Welcome Page](docs/screenshots/01-welcome.png)<br>**Welcome Page** | ![Login](docs/screenshots/02-login.png)<br>**Login** |
+| ![User Registration](docs/screenshots/03-registration.png)<br>**User Registration** | ![Food Preferences](docs/screenshots/04-preferences.png)<br>**Food Preferences** |
+| ![Restaurant Discovery](docs/screenshots/05-restaurants.png)<br>**Restaurant Discovery** | ![Restaurant Menu](docs/screenshots/06-restaurant-menu.png)<br>**Restaurant Menu** |
+| ![AI Genie Assistant](docs/screenshots/07-genie-assistant.png)<br>**AI Genie Assistant** | ![Shopping Cart](docs/screenshots/08-shopping-cart.png)<br>**Shopping Cart** |
+| ![Order Tracking](docs/screenshots/09-order-tracking.png)<br>**Order Tracking** | ![User Profile](docs/screenshots/10-user-profile.png)<br>**User Profile** |
 
 ## Technology stack
 
