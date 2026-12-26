@@ -3,13 +3,17 @@ import uuid
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import or_
 from fastapi.testclient import TestClient
 
 import src.main as main_module
 import src.mcp_server as mcp_module
 from src.db import SessionLocal, get_db
 from src.main import app
-from src.models import Dish
+from src.models import (
+    ApiToken, Cart, CartItem, Dish, GroupOrder, GroupOrderParticipant,
+    Order, OrderConfirmation, OrderItem, Profile, User,
+)
 
 
 @pytest.fixture
@@ -24,7 +28,8 @@ def real_api(monkeypatch):
             monkeypatch.setitem(app.dependency_overrides, get_db, original_override)
 
 
-def register(client, *, name="Automated Test", diet="veg", city="Bengaluru", allergens=None):
+def register(client, *, name="Automated Test", diet="veg", city="Bengaluru", allergens=None,
+             tracked_user_ids=None):
     email = f"qa-{uuid.uuid4().hex}@twiggy.test"
     response = client.post("/api/auth/register", json={
         "full_name": name,
@@ -33,6 +38,10 @@ def register(client, *, name="Automated Test", diet="veg", city="Bengaluru", all
     })
     assert response.status_code == 201, response.text
     token = response.json()["token"]
+    if tracked_user_ids is not None:
+        account = client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"})
+        assert account.status_code == 200
+        tracked_user_ids.add(uuid.UUID(account.json()["user_id"]))
     profile = client.put(
         "/api/profile",
         headers={"Authorization": f"Bearer {token}"},
@@ -46,6 +55,38 @@ def register(client, *, name="Automated Test", diet="veg", city="Bengaluru", all
     )
     assert profile.status_code == 200, profile.text
     return {"email": email, "token": token}
+
+
+@pytest.fixture
+def cleanup_tracked_test_users():
+    user_ids = set()
+    yield user_ids
+    if not user_ids:
+        return
+    with SessionLocal() as db:
+        groups = db.query(GroupOrder.id).outerjoin(
+            GroupOrderParticipant, GroupOrderParticipant.group_id == GroupOrder.id
+        ).filter(or_(
+            GroupOrder.host_user_id.in_(user_ids),
+            GroupOrderParticipant.user_id.in_(user_ids),
+        )).all()
+        group_ids = [row[0] for row in groups]
+        if group_ids:
+            db.query(GroupOrder).filter(GroupOrder.id.in_(group_ids)).delete(synchronize_session=False)
+
+        order_ids = [row[0] for row in db.query(Order.id).filter(Order.user_id.in_(user_ids)).all()]
+        cart_ids = [row[0] for row in db.query(Cart.id).filter(Cart.user_id.in_(user_ids)).all()]
+        db.query(OrderConfirmation).filter(OrderConfirmation.user_id.in_(user_ids)).delete(synchronize_session=False)
+        if order_ids:
+            db.query(OrderItem).filter(OrderItem.order_id.in_(order_ids)).delete(synchronize_session=False)
+            db.query(Order).filter(Order.id.in_(order_ids)).delete(synchronize_session=False)
+        if cart_ids:
+            db.query(CartItem).filter(CartItem.cart_id.in_(cart_ids)).delete(synchronize_session=False)
+            db.query(Cart).filter(Cart.id.in_(cart_ids)).delete(synchronize_session=False)
+        db.query(ApiToken).filter(ApiToken.user_id.in_(user_ids)).delete(synchronize_session=False)
+        db.query(Profile).filter(Profile.user_id.in_(user_ids)).delete(synchronize_session=False)
+        db.query(User).filter(User.id.in_(user_ids)).delete(synchronize_session=False)
+        db.commit()
 
 
 def test_real_api_auth_restaurants_cart_checkout_and_user_scoped_orders(real_api):
@@ -118,6 +159,109 @@ def test_real_api_auth_restaurants_cart_checkout_and_user_scoped_orders(real_api
         f"/api/orders/{order['order_id']}/cancel", headers=first_headers, json={},
     )
     assert cancelled.status_code == 200 and cancelled.json()["status"] == "CANCELLED"
+
+
+def test_group_order_invites_shared_items_ownership_status_and_existing_checkout(real_api, cleanup_tracked_test_users):
+    client = real_api
+    test_user_ids = cleanup_tracked_test_users
+    host = register(client, name="Group Host", tracked_user_ids=test_user_ids)
+    guest = register(client, name="Group Guest", tracked_user_ids=test_user_ids)
+    outsider = register(client, name="Group Outsider", tracked_user_ids=test_user_ids)
+    host_headers = {"Authorization": f"Bearer {host['token']}"}
+    guest_headers = {"Authorization": f"Bearer {guest['token']}"}
+    outsider_headers = {"Authorization": f"Bearer {outsider['token']}"}
+
+    restaurants = client.get("/api/restaurants", params={"city": "Bengaluru"}).json()
+    open_menus = [
+        client.get(f"/api/restaurants/{restaurant['id']}/menu").json()
+        for restaurant in restaurants if restaurant["is_open"]
+    ]
+    veg_dishes = sorted(
+        (dish for menu in open_menus for dish in menu["dishes"] if dish["veg_type"] == "veg"),
+        key=lambda dish: (dish["price"], dish["id"]),
+    )
+    individual_dish, host_dish, guest_dish = veg_dishes[:3]
+    nonveg_dish = next(dish for menu in open_menus for dish in menu["dishes"] if dish["veg_type"] == "nonveg")
+
+    # First prove the existing one-person cart and checkout path still works.
+    individual_added = client.post("/api/cart/items", headers=host_headers,
+                                   json={"dish_id": individual_dish["id"], "quantity": 1})
+    assert individual_added.status_code == 200, individual_added.text
+    individual_preview = client.post("/api/orders/preview", headers=host_headers, json={})
+    assert individual_preview.status_code == 200, individual_preview.text
+    individual_order = client.post("/api/orders", headers=host_headers, json={
+        "confirmation_id": individual_preview.json()["confirmation_id"],
+        "confirm_high_value": True,
+    })
+    assert individual_order.status_code == 201, individual_order.text
+
+    created = client.post("/api/groups", headers=host_headers, json={})
+    assert created.status_code == 201, created.text
+    invitation = created.json()["invitation_token"]
+    assert len(invitation) >= 40
+    assert created.json()["status"] == "open"
+    assert all("email" not in participant for participant in created.json()["participants"])
+    group_id = created.json()["group_id"]
+
+    assert client.get(f"/api/groups/{group_id}", headers=outsider_headers).status_code == 403
+    assert client.post("/api/groups/join", headers=guest_headers,
+                       json={"invitation_token": "x" * 43}).status_code == 404
+    joined = client.post("/api/groups/join", headers=guest_headers,
+                         json={"invitation_token": invitation})
+    assert joined.status_code == 200 and len(joined.json()["participants"]) == 2
+
+    host_added = client.post(f"/api/groups/{group_id}/items", headers=host_headers,
+                             json={"dish_id": host_dish["id"], "quantity": 1})
+    assert host_added.status_code == 200, host_added.text
+    host_item = next(item for item in host_added.json()["items"] if item["user_id"] == created.json()["host_user_id"])
+    assert client.patch(f"/api/groups/{group_id}/items/{host_item['item_id']}",
+                        headers=guest_headers, json={"quantity": 5}).status_code == 404
+    assert client.delete(f"/api/groups/{group_id}/items/{host_item['item_id']}",
+                         headers=guest_headers).status_code == 404
+    assert client.post(f"/api/groups/{group_id}/items", headers=guest_headers,
+                       json={"dish_id": nonveg_dish["id"], "quantity": 1}).status_code == 409
+
+    guest_added = client.post(f"/api/groups/{group_id}/items", headers=guest_headers,
+                              json={"dish_id": guest_dish["id"], "quantity": 1})
+    assert guest_added.status_code == 200
+    guest_item = next(item for item in guest_added.json()["items"] if item["user_id"] != created.json()["host_user_id"])
+    guest_updated = client.patch(f"/api/groups/{group_id}/items/{guest_item['item_id']}",
+                                 headers=guest_headers, json={"quantity": 2})
+    assert guest_updated.status_code == 200
+    assert next(item for item in guest_updated.json()["items"] if item["item_id"] == guest_item["item_id"])["quantity"] == 2
+    assert len(guest_updated.json()["participants"]) == 2
+    assert guest_updated.json()["total"] == host_dish["price"] + guest_dish["price"] * 2 + 40
+    participant_subtotals = {row["user_id"]: row["subtotal"] for row in guest_updated.json()["participants"]}
+    assert participant_subtotals[created.json()["host_user_id"]] == host_dish["price"]
+    assert participant_subtotals[guest_item["user_id"]] == guest_dish["price"] * 2
+    assert {item["dish_id"] for item in guest_updated.json()["items"]} == {host_dish["id"], guest_dish["id"]}
+    assert client.post(f"/api/groups/{group_id}/submit", headers=guest_headers, json={}).status_code == 403
+
+    submitted = client.post(f"/api/groups/{group_id}/submit", headers=host_headers,
+                            json={"confirm_high_value": True})
+    assert submitted.status_code == 201, submitted.text
+    assert submitted.json()["status"] == "submitted"
+    assert client.get(f"/api/groups/{group_id}", headers=guest_headers).json()["status"] == "submitted"
+    assert client.delete(f"/api/groups/{group_id}/items/{guest_item['item_id']}",
+                         headers=guest_headers).status_code == 409
+    host_orders = client.get("/api/orders", headers=host_headers).json()
+    host_order_ids = {str(row["order_id"]) for row in host_orders}
+    assert submitted.json()["order_id"] in host_order_ids
+    assert individual_order.json()["order_id"] in host_order_ids
+    tracked = client.get(f"/api/orders/{submitted.json()['order_id']}/track", headers=host_headers)
+    assert tracked.status_code == 200 and tracked.json()["status"] == "PLACED"
+
+    second_group_response = client.post("/api/groups", headers=host_headers, json={})
+    assert second_group_response.status_code == 201
+    second_group = second_group_response.json()
+    second_join = client.post("/api/groups/join", headers=guest_headers,
+                              json={"invitation_token": second_group["invitation_token"]})
+    assert second_join.status_code == 200
+    assert client.post(f"/api/groups/{second_group['group_id']}/cancel",
+                       headers=guest_headers, json={}).status_code == 403
+    cancelled = client.post(f"/api/groups/{second_group['group_id']}/cancel",
+                            headers=host_headers, json={})
+    assert cancelled.status_code == 200 and cancelled.json()["status"] == "cancelled"
 
 
 def test_mcp_executes_all_eight_tools_against_real_isolated_database(real_api):

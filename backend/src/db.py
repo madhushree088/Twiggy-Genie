@@ -23,7 +23,7 @@ def get_db():
 def create_tables() -> None:
     """Create missing tables from the registered SQLAlchemy models; preserve data."""
     # Importing models registers each mapped table on Base.metadata.
-    import src.models  # noqa: F401
+    import src.models
 
     Base.metadata.create_all(bind=engine)
     with engine.begin() as connection:
@@ -42,3 +42,8 @@ def create_tables() -> None:
         connection.execute(text(
             "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS food_preferences TEXT[] NOT NULL DEFAULT '{}'"
         ))
+        participant_index = next(
+            index for index in src.models.GroupOrderParticipant.__table__.indexes
+            if index.name == "ix_group_order_participants_user_id"
+        )
+        participant_index.create(bind=connection, checkfirst=True)

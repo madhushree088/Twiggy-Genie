@@ -13,6 +13,8 @@ Choosing food involves balancing location, cuisine, budget, dietary needs, and a
 - User registration, login, logout, profile setup, and per-user cart and order isolation.
 - Restaurant search by city, cuisine, vegetarian availability, price band, and rating.
 - Restaurant menus with dish prices, dietary category, Jain-friendly flag, spice level, allergens, preparation time, and rating where provided by the catalogue.
+- Time-based food recommendations use the `Asia/Kolkata` timezone: breakfast (6–11 AM), lunch (11 AM–3 PM), evening snacks (3–7 PM), and dinner (7 PM–6 AM). Recommendations come from the restaurant and dish database and are filtered by the signed-in user’s dietary and allergen profile.
+- Group ordering: a host creates an open group and shares its invitation link; friends join with authenticated accounts, add dishes to a shared cart, and see each participant’s subtotal. Only the host can submit or cancel the group. Submitted group orders use the standard order history and tracking APIs.
 - Cart add, quantity update, remove, and backend-calculated totals.
 - Order preview with an expiring confirmation ID, explicit placement, and an extra confirmation for totals over ₹2,000.
 - Order history, simulated status progression, server-sent event (SSE) tracking, and cancellation while an order is eligible.
@@ -117,7 +119,7 @@ The frontend calls the existing FastAPI contracts through `frontend/src/lib/api.
 
 ### Backend API
 
-FastAPI serves authentication, profile, restaurant, chat, health, cart, and order endpoints. Cart and order endpoints use the authenticated user from the bearer token and call shared commerce logic used by MCP tools.
+FastAPI serves authentication, profile, restaurant, time-recommendation, chat, health, cart, group-order, and order endpoints. Cart and order endpoints use the authenticated user from the bearer token and call shared commerce logic used by MCP tools. Group-order endpoints require authentication and group membership for shared-cart access; item updates and removal are restricted to the item owner, while submission and cancellation are restricted to the host.
 
 | Area | Endpoints |
 |---|---|
@@ -125,13 +127,17 @@ FastAPI serves authentication, profile, restaurant, chat, health, cart, and orde
 | Authentication | `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/logout` |
 | Profile | `PUT /api/profile`, `PUT /api/profile/preferences`, `GET /api/me` |
 | Restaurants | `GET /api/restaurants`, `GET /api/restaurants/{restaurant_id}/menu` |
+| Time recommendations | `GET /api/recommendations/time` |
 | Cart | `GET /api/cart`, `POST /api/cart/items`, `PATCH /api/cart/items/{dish_id}`, `DELETE /api/cart/items/{dish_id}` |
+| Group orders | `POST /api/groups`, `GET /api/groups`, `POST /api/groups/join`, `GET /api/groups/{group_id}`, `POST /api/groups/{group_id}/items`, `PATCH /api/groups/{group_id}/items/{item_id}`, `DELETE /api/groups/{group_id}/items/{item_id}`, `POST /api/groups/{group_id}/submit`, `POST /api/groups/{group_id}/cancel` |
 | Orders | `POST /api/orders/preview`, `POST /api/orders`, `GET /api/orders`, `GET /api/orders/{order_id}/track`, `GET /api/orders/{order_id}/track/stream`, `POST /api/orders/{order_id}/cancel` |
 | AI chat | `POST /api/agent/chat`, `POST /api/agent/chat/stream` |
 | Evaluation account | `POST /api/eval/token` |
 | MCP | Streamable HTTP at `/mcp` |
 
 Restaurant price filters are integer price bands from 1 (lowest) to 5 (highest), not currency amounts. `/health/database` executes a database query; it is not a general readiness check for the Groq provider.
+
+`GET /api/recommendations/time` requires a bearer token and a completed food profile. Group-order routes also require a bearer token. `POST /api/groups/join` accepts the invitation token in the request body; subsequent reads and item actions are limited to group members. Only the host can submit or cancel an open group.
 
 ## AI agent and LangGraph workflow
 
@@ -163,8 +169,12 @@ The SQLAlchemy models in `backend/src/models.py` use PostgreSQL UUID, array, and
 - **Cart, CartItem:** one active cart per user, with one row per dish and a positive quantity.
 - **Order, OrderItem:** placed order, owner, totals, delivery address snapshot, and purchased line items.
 - **OrderConfirmation:** user/cart binding, cart snapshot, total, expiry time, and one-time consumption state used during checkout.
+- **GroupOrder:** host, hashed invitation token, open/submitted/cancelled status, and link to the standard submitted order.
+- **GroupOrderParticipant:** group membership keyed by group and user. **GroupOrderItem:** each participant’s dish and quantity, constrained to a group participant; dish and restaurant details and current prices come from the existing catalogue.
 
 `backend/src/db.py` creates missing tables and applies the included additive column updates. There is no Alembic migration history in this repository. The idempotent `backend/src/seed.py` loads `restaurants.json` and `dishes.json` using upserts.
+
+Time recommendations use the server’s `Asia/Kolkata` clock and read dishes joined to restaurants in the user’s profile city. The existing backend diet and allergen policy filters results. Group items refer to existing `Dish` and `Restaurant` records. Submission revalidates availability and each participant’s profile, then creates normal `Cart`, `Order`, and `OrderItem` records owned by the host.
 
 ## Authentication and security
 
@@ -321,6 +331,15 @@ Set-Location D:\Twiggy_Genie
 ```
 
 The test database user needs permission to create and drop schemas. The runner does not need live Groq calls when `-SkipM6Evaluation` is supplied. Without that switch, it may run the separate 25-intent M6 evaluation when `GROQ_API_KEY` is configured; those are live provider requests and may encounter provider rate limits. The Playwright suite uses Chrome and the runner starts the isolated API/frontend services for it.
+
+Verified feature checks (2026-12-26): **20 frontend tests passed**, the frontend production build passed, and **12 focused backend tests passed**, including the group-order PostgreSQL API integration journey. The focused backend command was:
+
+```powershell
+Set-Location D:\Twiggy_Genie\backend
+.\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider tests\test_group_orders.py tests\test_recommendations.py tests\test_final_integration.py::test_group_order_invites_shared_items_ownership_status_and_existing_checkout
+```
+
+Frontend verification used `npm test` and `npm run build` from `frontend`. The group-order integration test uses fresh QA accounts and removes only records associated with those accounts.
 
 ## Deployment architecture
 

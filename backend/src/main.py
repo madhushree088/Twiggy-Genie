@@ -25,6 +25,7 @@ from src.models import ApiToken, Dish, Profile, Restaurant, User
 from src.preference_memory import apply_chat_preferences, preference_memory
 from src.security import hash_password, hash_token, issue_token, verify_password
 from src.schemas import DishVegType
+from src.recommendations import allowed_catalog_rows, current_food_slot
 
 @asynccontextmanager
 async def app_lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -484,6 +485,25 @@ class MenuResponse(BaseModel):
     dishes: list[DishResponse]
 
 
+class TimeRecommendationDish(BaseModel):
+    id: str
+    name: str
+    restaurant_id: str
+    restaurant_name: str
+    price: float
+    veg_type: DishVegType
+    jain_friendly: bool
+    spice_level: int = Field(ge=0, le=5)
+    allergens: list[str]
+    prep_minutes: int = Field(ge=1)
+
+
+class TimeRecommendationsResponse(BaseModel):
+    slot: str
+    message: str
+    dishes: list[TimeRecommendationDish]
+
+
 @app.get("/health/database")
 def database_health(db: Session = Depends(get_db)):
     db.execute(text("SELECT 1"))
@@ -540,6 +560,32 @@ def restaurant_menu(restaurant_id: str, db: Session = Depends(get_db)):
     )
 
 
+@app.get("/api/recommendations/time", response_model=TimeRecommendationsResponse)
+def time_recommendations(
+    user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    profile = db.get(Profile, user.id)
+    if profile is None:
+        raise HTTPException(status_code=409, detail="Complete your food profile before getting recommendations.")
+    slot, message = current_food_slot()
+    rows = db.query(Dish, Restaurant).join(
+        Restaurant, Dish.restaurant_id == Restaurant.id
+    ).filter(func.lower(Restaurant.city) == profile.city.casefold()).order_by(
+        Dish.rating.desc(), Dish.id
+    ).all()
+    dishes = [
+        TimeRecommendationDish(
+            id=dish.id, name=dish.name, restaurant_id=restaurant.id,
+            restaurant_name=restaurant.name, price=float(dish.price),
+            veg_type=dish.veg_type, jain_friendly=dish.jain_friendly,
+            spice_level=dish.spice_level, allergens=dish.allergens,
+            prep_minutes=dish.prep_minutes,
+        )
+        for dish, restaurant in allowed_catalog_rows(rows, profile)
+    ][:12]
+    return TimeRecommendationsResponse(slot=slot, message=message, dishes=dishes)
+
+
 @app.post("/api/eval/token")
 def create_evaluation_token(profile: EvaluationProfile, db: Session = Depends(get_db)):
     user = User(email=f"eval-{uuid.uuid4()}@twiggy.local", password_hash=hash_password(issue_token()))
@@ -563,9 +609,11 @@ def read_profile(user: User = Depends(get_current_user), db: Session = Depends(g
 
 
 from src.commerce import router as commerce_router
+from src.group_orders import router as group_orders_router
 from src.mcp_server import mcp_server
 
 app.include_router(commerce_router)
+app.include_router(group_orders_router)
 app.mount(
     "/",
     mcp_server.streamable_http_app(

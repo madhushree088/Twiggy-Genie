@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
-import { Bot, House, Menu, ShoppingBag, UserRound, X, ClipboardList, Settings } from 'lucide-react';
+import { Bot, House, Menu, ShoppingBag, UserRound, X, ClipboardList, Settings, Users } from 'lucide-react';
 import { Brand } from './Brand';
 import { api, explainError } from '../lib/api';
 import { cartItemCount } from '../lib/cartCount';
@@ -10,6 +10,7 @@ const navItems = [
   { to: '/home', label: 'Discover', icon: House },
   { to: '/genie', label: 'Ask Genie', icon: Bot },
   { to: '/orders', label: 'My Orders', icon: ClipboardList },
+  { to: '/groups', label: 'Group orders', icon: Users },
   { to: '/profile', label: 'Profile', icon: UserRound },
   { to: '/settings', label: 'Settings', icon: Settings },
 ];

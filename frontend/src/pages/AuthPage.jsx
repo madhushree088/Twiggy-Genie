@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, ArrowRight, Eye, EyeOff, LockKeyhole, Mail, UserRound } from 'lucide-react';
 import { Alert, Spinner } from '../components/Ui';
 import { Brand } from '../components/Brand';
@@ -10,6 +10,7 @@ export function AuthPage({ mode }) {
   const registering = mode === 'register';
   const { startSession, loading } = useSession();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -56,7 +57,10 @@ export function AuthPage({ mode }) {
         email: email.trim(),
         password,
       });
-      navigate(account.profile ? '/profile' : '/profile/setup', { replace: true });
+      const next = searchParams.get('next');
+      const destination = next?.startsWith('/') && !next.startsWith('//') ? next : '/profile';
+      if (!account.profile && destination !== '/profile') sessionStorage.setItem('twiggy.auth.next', destination);
+      navigate(account.profile ? destination : '/profile/setup', { replace: true });
     } catch (requestError) {
       setError(requestError.message || 'We could not complete that request. Please try again.');
     }

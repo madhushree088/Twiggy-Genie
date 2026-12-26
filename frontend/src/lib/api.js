@@ -131,6 +131,7 @@ export const api = {
     return request(`/api/restaurants${params.size ? `?${params}` : ''}`, { signal });
   },
   menu: (restaurantId, signal) => request(`/api/restaurants/${encodeURIComponent(restaurantId)}/menu`, { signal }),
+  timeRecommendations: (token, signal) => request('/api/recommendations/time', { token, signal }),
   cart: (token) => request('/api/cart', { token }),
   addCartItem: (token, dishId, quantity = 1) => request('/api/cart/items', {
     token, method: 'POST', body: { dish_id: dishId, quantity },
@@ -169,6 +170,27 @@ export const api = {
     return consumeSse(response, onEvent, 'order tracking');
   },
   cancelOrder: (token, orderId) => request(`/api/orders/${encodeURIComponent(orderId)}/cancel`, { token, method: 'POST', body: {} }),
+  createGroupOrder: (token) => request('/api/groups', { token, method: 'POST', body: {} }),
+  groupOrders: (token) => request('/api/groups', { token }),
+  joinGroupOrder: (token, invitationToken) => request('/api/groups/join', {
+    token, method: 'POST', body: { invitation_token: invitationToken },
+  }),
+  groupOrder: (token, groupId) => request(`/api/groups/${encodeURIComponent(groupId)}`, { token }),
+  addGroupItem: (token, groupId, dishId, quantity = 1) => request(`/api/groups/${encodeURIComponent(groupId)}/items`, {
+    token, method: 'POST', body: { dish_id: dishId, quantity },
+  }),
+  updateGroupItem: (token, groupId, itemId, quantity) => request(`/api/groups/${encodeURIComponent(groupId)}/items/${encodeURIComponent(itemId)}`, {
+    token, method: 'PATCH', body: { quantity },
+  }),
+  removeGroupItem: (token, groupId, itemId) => request(`/api/groups/${encodeURIComponent(groupId)}/items/${encodeURIComponent(itemId)}`, {
+    token, method: 'DELETE',
+  }),
+  submitGroupOrder: (token, groupId, confirmHighValue = false) => request(`/api/groups/${encodeURIComponent(groupId)}/submit`, {
+    token, method: 'POST', body: { confirm_high_value: confirmHighValue },
+  }),
+  cancelGroupOrder: (token, groupId) => request(`/api/groups/${encodeURIComponent(groupId)}/cancel`, {
+    token, method: 'POST', body: {},
+  }),
   chat: (token, message, threadId) => request('/api/agent/chat', {
     token, method: 'POST', body: { message, thread_id: threadId },
   }),

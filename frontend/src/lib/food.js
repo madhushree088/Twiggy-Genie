@@ -27,6 +27,10 @@ export function isDishAllowed(dish, profile) {
   return !(dish.allergens || []).some((value) => allergies.has(value.toLowerCase()));
 }
 
+export function allowedRecommendationDishes(dishes, profile) {
+  return (dishes || []).filter((dish) => isDishAllowed(dish, profile));
+}
+
 export function money(value) {
   return new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(value || 0);
 }

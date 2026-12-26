@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowRight, Check, LogOut, MapPin, Sparkles, Wallet } from 'lucide-react';
 import { useSession } from '../lib/session';
 import { explainError } from '../lib/api';
@@ -18,6 +18,7 @@ const commonAllergens = ['peanut', 'tree_nut', 'dairy', 'egg', 'gluten', 'soy', 
 export function ProfileSetup() {
   const { user, completeProfile, sessionError, logout } = useSession();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const [diet, setDiet] = useState('veg');
   const [allergens, setAllergens] = useState([]);
   const [city, setCity] = useState('');
@@ -39,7 +40,9 @@ export function ProfileSetup() {
     setSaving(true);
     try {
       await completeProfile({ diet, allergens, city: cleanCity, budget: amount });
-      navigate('/home', { replace: true });
+      const next = sessionStorage.getItem('twiggy.auth.next') || searchParams.get('next');
+      sessionStorage.removeItem('twiggy.auth.next');
+      navigate(next?.startsWith('/') && !next.startsWith('//') ? next : '/home', { replace: true });
     } catch (requestError) { setError(explainError(requestError)); }
     finally { setSaving(false); }
   }

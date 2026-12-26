@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useOutletContext } from 'react-router-dom';
-import { ArrowRight, Bot, Mic, MicOff, MoreVertical, RotateCcw, Send, ShieldCheck, Square, Volume2, VolumeX } from 'lucide-react';
+import { ArrowRight, Bot, Clock3, Mic, MicOff, MoreVertical, Plus, RotateCcw, Send, ShieldCheck, Square, Volume2, VolumeX } from 'lucide-react';
 import { Alert, Spinner } from '../components/Ui';
 import { api, explainError } from '../lib/api';
 import { useSession } from '../lib/session';
 import { useSettings } from '../lib/settingsContext';
 import { createSpeechRecognition, getSpeechSynthesis, selectSpeechVoice, speechLanguage } from '../lib/voice';
+import { allowedRecommendationDishes, money } from '../lib/food';
 
 const starters = ['Find a cozy vegetarian dinner nearby', 'Show me something mild and filling', 'What can I order without peanuts?'];
 export function ChatPage() {
@@ -16,6 +17,13 @@ export function ChatPage() {
   const voiceLanguage = settings.language;
   const voiceEnabled = settings.voiceEnabled;
   const [messages, setMessages] = useState(() => { try { return JSON.parse(sessionStorage.getItem(historyKey) || '[]'); } catch { return []; } }); const [input, setInput] = useState(''); const [busy, setBusy] = useState(false); const [error, setError] = useState(''); const [trace, setTrace] = useState([]); const [activity, setActivity] = useState(''); const [listening, setListening] = useState(false); const [speaking, setSpeaking] = useState(false); const [voiceStatus, setVoiceStatus] = useState(''); const [voiceMenuOpen, setVoiceMenuOpen] = useState(false); const recognitionRef = useRef(null); const voiceEnabledRef = useRef(settings.voiceEnabled); const endRef = useRef(null); const voiceMenuRef = useRef(null); const voiceMenuButtonRef = useRef(null);
+  const [recommendations, setRecommendations] = useState(null); const [recommendationError, setRecommendationError] = useState(''); const [addingDish, setAddingDish] = useState(''); const [cartMessage, setCartMessage] = useState('');
+  useEffect(() => {
+    let active = true;
+    api.timeRecommendations(token).then((result) => { if (active) setRecommendations(result); })
+      .catch((requestError) => { if (active) setRecommendationError(explainError(requestError)); });
+    return () => { active = false; };
+  }, [token, profile.city, profile.diet, profile.allergens]);
   useEffect(() => { sessionStorage.setItem(historyKey, JSON.stringify(messages)); }, [historyKey, messages]);
   useEffect(() => {
     if (messages.length === 0 && !busy && trace.length === 0) return;
@@ -161,6 +169,20 @@ export function ChatPage() {
       setBusy(false);
     }
   }
+  async function addRecommendedDish(dish) {
+    setAddingDish(dish.id);
+    setRecommendationError('');
+    setCartMessage('');
+    try {
+      await api.addCartItem(token, dish.id, 1);
+      await refreshCart();
+      setCartMessage(`${dish.name} added to your cart.`);
+    } catch (requestError) {
+      setRecommendationError(explainError(requestError));
+    } finally {
+      setAddingDish('');
+    }
+  }
   return <div className="chat-page">
     <header className="chat-header">
       <div className="chat-identity">
@@ -186,6 +208,8 @@ export function ChatPage() {
         <span className="chat-welcome-kicker">A little inspiration for {profile.city}</span>
         <h2>Hi there. What are you craving?</h2>
         <p>I can find dishes, help with your cart, and guide you through an order preview.</p>
+        {recommendations && <p className="chat-time-greeting" role="status">{recommendations.message}</p>}
+        {!recommendations && recommendationError && <p className="chat-time-greeting" role="status">{recommendationError}</p>}
         <div className="chat-suggestions">
           {starters.map((item) => <button key={item} onClick={() => send(item)} disabled={busy}>
             <span>{item}</span>
@@ -200,6 +224,19 @@ export function ChatPage() {
           {message.role === 'assistant' && /preview|confirm/i.test(message.text) && <p className="message-next-link"><Link to="/cart">Review cart <ArrowRight size={13} /></Link></p>}
         </div>
       </div>)}
+
+      {recommendations && <section className="chat-time-recommendations" aria-label={`${recommendations.slot} recommendations`}>
+        <div className="chat-time-heading"><div><span className="chat-welcome-kicker">Picked for now</span><h2>{recommendations.slot[0].toUpperCase() + recommendations.slot.slice(1)} ideas</h2></div><span><Clock3 size={14} /> India time</span></div>
+        {allowedRecommendationDishes(recommendations.dishes, profile).length ? <div className="chat-time-dishes">{allowedRecommendationDishes(recommendations.dishes, profile).map((dish) => <article className="chat-time-dish" key={dish.id}>
+          <div><strong>{dish.name}</strong><span>{dish.restaurant_name} · {money(dish.price)}</span>
+            <small>{dish.jain_friendly ? 'Jain friendly' : dish.veg_type} · {dish.allergens.length ? `Contains ${dish.allergens.join(', ')}` : 'No listed allergens'}</small>
+          </div>
+          <button type="button" className="button button-secondary" disabled={Boolean(addingDish)} onClick={() => addRecommendedDish(dish)} aria-label={`Add ${dish.name} to cart`}>
+            {addingDish === dish.id ? <Clock3 size={15} /> : <Plus size={15} />}{addingDish === dish.id ? 'Adding' : 'Add'}
+          </button>
+        </article>)}</div> : <p className="chat-time-empty">No dishes in the menu match your saved diet and allergen settings right now.</p>}
+        <Alert>{recommendationError}</Alert><Alert tone="success">{cartMessage}</Alert>
+      </section>}
 
       {busy && <div className="chat-message assistant chat-thinking">
         <div className="message-bubble"><Spinner label={activity || 'Genie is thinking'} /></div>
