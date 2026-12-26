@@ -229,3 +229,97 @@ def test_evaluator_requires_confirmation_id_after_successful_preview():
     assert report["results"][0]["constraint_violations"] == [
         "successful preview did not return a confirmation ID",
     ]
+
+
+def test_evaluator_requires_explicit_selection_then_previews_without_checkout():
+    class MultiTurnClient:
+        def __init__(self):
+            self.messages = []
+
+        def post(self, url, **kwargs):
+            if url.endswith("/api/eval/token"):
+                return _Response(200, {"token": "test-token"})
+            message = kwargs["json"]["message"]
+            self.messages.append(message)
+            if len(self.messages) == 1:
+                return _Response(200, {
+                    "response": "I found these matching menu options:\n1. Chicken Biryani — Spice House — ₹300\nWhich one would you like?",
+                    "tool_trace": [{"name": "get_menu", "executed": True, "success": True,
+                                    "matching_dish_ids": ["D-1"]}],
+                })
+            if message.startswith("1 "):
+                return _Response(200, {"response": "Added 1 × Chicken Biryani to your cart.",
+                                       "tool_trace": [{"name": "add_to_cart", "executed": True,
+                                                       "success": True, "arguments": {"dish_id": "D-1"}}]})
+            return _Response(200, {"response": "Order preview total ₹340. Tell me explicitly if you want me to place it.",
+                                   "pending_confirmation": {"confirmation_id": "preview-1", "total": 340},
+                                   "tool_trace": [{"name": "preview_order", "executed": True, "success": True}]})
+
+    client = MultiTurnClient()
+    intent = {**_intent(8), "text": "chicken biryani for two",
+              "expect": {"confirm_before_order": True}}
+    report = evaluate_intents([intent], client, "http://test", lambda _line: None)
+    assert report["successful_intents"] == 1, report
+    assert client.messages == [intent["text"], "1 I choose this dish, add 2 to my cart", "Preview my order"]
+    assert report["orders_placed"] == 0
+    assert report["results"][0]["outcome"] == "previewed"
+
+
+def test_evaluator_accepts_city_scoped_no_match_as_unavailable_without_ordering():
+    intent = {**_intent(15), "expect": {"confirm_before_order": True}}
+    trace = [{"name": "get_menu", "executed": True, "success": True,
+              "requested_item_found": False,
+              "arguments": {"dish_query": "chicken biryani"}}]
+    client = _SequenceClient([_Response(200, {
+        "response": "I checked the open menus in Delhi, but couldn't find a matching dish. I haven't added anything to your cart or placed an order.",
+        "tool_calls": 1, "tool_trace": trace,
+    })])
+    report = evaluate_intents([intent], client, "http://test", lambda _line: None)
+    assert report["successful_intents"] == 1
+    assert report["results"][0]["outcome"] == "unavailable"
+    assert report["orders_placed"] == 0
+
+
+def test_evaluator_does_not_select_when_agent_did_not_show_concrete_options():
+    intent = {**_intent(8), "expect": {"confirm_before_order": True}}
+    client = _SequenceClient([_Response(200, {
+        "response": "I can find you something.", "tool_trace": [
+            {"name": "get_menu", "executed": True, "success": True,
+             "matching_dish_ids": ["D-1"]},
+        ],
+    })])
+    report = evaluate_intents([intent], client, "http://test", lambda _line: None)
+    assert report["successful_intents"] == 0
+    assert report["results"][0]["constraint_violations"][0] == (
+        "agent did not return concrete numbered dish choices for evaluator selection"
+    )
+
+
+def test_evaluator_classifies_followup_preview_429_as_rate_limited():
+    class RateLimitedPreviewClient:
+        def __init__(self):
+            self.calls = 0
+
+        def post(self, url, **kwargs):
+            if url.endswith("/api/eval/token"):
+                return _Response(200, {"token": "test-token"})
+            self.calls += 1
+            if self.calls == 1:
+                return _Response(200, {
+                    "response": "I found these matching menu options:\n1. Chicken Biryani — Spice House — ₹300\nWhich one would you like?",
+                    "tool_trace": [{"name": "get_menu", "executed": True, "success": True,
+                                    "matching_dish_ids": ["D-1"]}],
+                })
+            if self.calls == 2:
+                return _Response(200, {"response": "Added Chicken Biryani.", "tool_trace": [
+                    {"name": "add_to_cart", "executed": True, "success": True},
+                ]})
+            return _Response(429, {"detail": "rate limited"}, {"Retry-After": "75"})
+
+    intent = {**_intent(8), "expect": {"confirm_before_order": True}}
+    report = evaluate_intents([intent], RateLimitedPreviewClient(), "http://test", lambda _line: None)
+    row = report["results"][0]
+    assert row["error_type"] == "rate_limit"
+    assert row["rate_limit_stage"] == "agent_preview"
+    assert row["retry_after_seconds"] == 75
+    assert row["constraint_violations"] == []

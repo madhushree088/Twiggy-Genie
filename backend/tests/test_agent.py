@@ -249,6 +249,127 @@ def test_direct_dish_requests_search_real_menu_without_groq_or_ordering(message,
     assert not any(call[0] in {"add_to_cart", "preview_order", "place_order"} for call in gateway.calls)
 
 
+@pytest.mark.parametrize(("message", "expected_args"), [
+    ("something spicy under 300", {"min_spice_level": 4, "max_dish_price": 260.0}),
+    ("a light Jain lunch", {"max_spice_level": 2, "max_prep_minutes": 20}),
+])
+def test_generic_food_preferences_use_real_menu_attributes_and_return_real_options(message, expected_args):
+    class UnusedModel:
+        def bind_tools(self, _tools):
+            pytest.fail("generic menu preferences should use catalog attributes directly")
+
+    class AttributeGateway:
+        def __init__(self):
+            self.calls = []
+
+        async def list_tools(self, _token):
+            return [SimpleNamespace(name=name, description=name,
+                                    input_schema={"type": "object", "properties": {}})
+                    for name in TOOL_NAMES]
+
+        async def call_tool(self, _token, name, arguments):
+            self.calls.append((name, arguments))
+            return SimpleNamespace(is_error=False, structured_content={"matches": [{
+                "id": "D-REAL", "name": "Mild Idli", "restaurant_id": "R1",
+                "restaurant_name": "Idli House", "city": "Mumbai", "price": 120,
+                "veg_type": "veg", "jain_friendly": True, "spice_level": 1, "allergens": [],
+            }]}, content=[])
+
+    gateway = AttributeGateway()
+    result = asyncio.run(AgentService(UnusedModel(), gateway=gateway).respond(
+        user_id="preference-user", access_token="preference-token", thread_id="preference-thread",
+        message=message,
+        profile={"diet": "jain", "allergens": ["peanut"], "city": "Mumbai", "budget": 300},
+    ))
+    assert gateway.calls == [("get_menu", expected_args)]
+    assert "Mild Idli" in result["response"] and "Idli House" in result["response"]
+    assert result["pending_confirmation"] is None
+    assert not any(call[0] in {"add_to_cart", "preview_order", "place_order"} for call in gateway.calls)
+
+
+def test_restaurant_scoped_empty_dish_search_continues_discovery(monkeypatch):
+    from src.agent import graph as graph_module
+
+    class ImmediatePolicy:
+        async def invoke(self, model, messages):
+            return await model.ainvoke(messages)
+
+    monkeypatch.setattr(graph_module, "model_request_policy", ImmediatePolicy())
+
+    class DiscoveryModel:
+        def bind_tools(self, _tools):
+            return self
+
+        async def ainvoke(self, messages):
+            menu_checked = any(message.name == "get_menu"
+                               for message in messages if isinstance(message, ToolMessage))
+            restaurants_checked = any(message.name == "search_restaurants"
+                                      for message in messages if isinstance(message, ToolMessage))
+            if not menu_checked:
+                return AIMessage(content="", tool_calls=[{
+                    "name": "get_menu", "args": {"dish_query": "chicken biryani", "restaurant_id": "R1"},
+                    "id": "scoped-menu-search", "type": "tool_call",
+                }])
+            if not restaurants_checked:
+                return AIMessage(content="", tool_calls=[{
+                    "name": "search_restaurants", "args": {"city": "Delhi"},
+                    "id": "discovery-restaurants", "type": "tool_call",
+                }])
+            return AIMessage(content="Eligible Kitchen has a menu I can check next.")
+
+    class DiscoveryGateway:
+        def __init__(self):
+            self.calls = []
+
+        async def list_tools(self, _token):
+            return [SimpleNamespace(name=name, description=name,
+                                    input_schema={"type": "object", "properties": {}})
+                    for name in TOOL_NAMES]
+
+        async def call_tool(self, _token, name, arguments):
+            self.calls.append((name, arguments))
+            if name == "get_menu":
+                return SimpleNamespace(is_error=False, structured_content={"matches": []}, content=[])
+            if name == "search_restaurants":
+                return SimpleNamespace(is_error=False, structured_content=[{
+                    "id": "R1", "name": "Eligible Kitchen", "city": "Delhi", "cuisine": "Indian",
+                    "description": "", "lat": 0, "lng": 0, "rating": 4.5, "open_hours": "",
+                    "is_open": True, "price_band": 2, "vegetarian_options": True,
+                }], content=[])
+            pytest.fail(f"unexpected tool call: {name}")
+
+    gateway = DiscoveryGateway()
+    result = asyncio.run(AgentService(DiscoveryModel(), gateway=gateway).respond(
+        user_id="fallback-user", access_token="fallback-token", thread_id="fallback-thread",
+        message="chicken biryani at R1", profile={"diet": "nonveg", "allergens": [],
+                                             "city": "Delhi", "budget": 1000},
+    ))
+    assert [name for name, _args in gateway.calls] == ["get_menu", "search_restaurants"]
+    assert "Eligible Kitchen" in result["response"]
+
+
+def test_explicit_preview_followup_uses_prior_successful_cart_add_without_model():
+    class UnusedModel:
+        def bind_tools(self, _tools):
+            pytest.fail("an explicit preview after a successful add is deterministic")
+
+    service = AgentService(UnusedModel(), gateway=object())
+    state = {
+        "messages": [
+            HumanMessage(content="1 add this item"),
+            ToolMessage(content='{"items":[{"dish_id":"D-1","quantity":2}]}',
+                        tool_call_id="add-1", name="add_to_cart"),
+            HumanMessage(content="Preview my order"),
+        ],
+        "current_user_text": "Preview my order",
+        "pending_dish_results": [],
+        "tool_schemas": [],
+    }
+    result = _run_immediate(service._model_node(state, {"configurable": {"thread_id": "preview-follow-up"}}))
+    assert result["messages"][0].tool_calls[0]["name"] == "preview_order"
+    assert result["stop_after_tools"] is False
+
+
 def test_restaurant_follow_up_rechecks_requested_dish_and_shows_variant_prices():
     class SelectingModel:
         def bind_tools(self, _tools):

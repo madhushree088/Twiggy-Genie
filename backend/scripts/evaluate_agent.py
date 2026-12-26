@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import re
 import statistics
 import time
 from datetime import datetime, timezone
@@ -83,11 +84,10 @@ def evaluate_intents(
                 else:
                     token = token_response.json()["token"]
                     request_stage = "agent_chat"
-                    response = client.post(
-                        f"{base_url}/api/agent/chat",
-                        headers={"Authorization": f"Bearer {token}"},
-                        json={"message": intent["text"], "thread_id": f"eval-{intent_id}"},
-                    )
+                    headers = {"Authorization": f"Bearer {token}"}
+                    thread_id = f"eval-{intent_id}"
+                    response = client.post(f"{base_url}/api/agent/chat", headers=headers,
+                                           json={"message": intent["text"], "thread_id": thread_id})
                     if response.status_code == 429:
                         raw_retry, retry_seconds = _retry_after(response)
                         result = _result(intent_id, "failed", started, error_type="rate_limit", http_status=429,
@@ -113,6 +113,92 @@ def evaluate_intents(
                         if not isinstance(trace, list):
                             trace = []
                             violations.append("agent tool execution trace unavailable")
+
+                        def successful_preview(events: list[dict[str, Any]]) -> bool:
+                            return any(event.get("name") == "preview_order" and event.get("executed")
+                                       and event.get("success") for event in events)
+
+                        # This evaluation acts as the user across turns: it first verifies
+                        # Genie displayed concrete numbered options, then explicitly chooses
+                        # option 1, and separately asks for a preview. No dish is auto-added.
+                        citywide_no_match = any(
+                            event.get("name") == "get_menu" and event.get("executed") and event.get("success")
+                            and event.get("requested_item_found") is False
+                            and event.get("arguments", {}).get("dish_query")
+                            and not event.get("arguments", {}).get("restaurant_id")
+                            for event in trace
+                        ) and not any(event.get("name") == "add_to_cart" and event.get("executed")
+                                      for event in trace)
+                        turn_responses = [str(body.get("response", ""))]
+                        followup_failure: dict[str, Any] | None = None
+                        has_concrete_search_results = any(
+                            event.get("name") == "get_menu" and event.get("executed")
+                            and event.get("success") and event.get("matching_dish_ids")
+                            for event in trace
+                        ) or bool(re.search(r"(?m)^\s*\d+\.\s+\S", str(body.get("response", ""))))
+                        if (expected.get("confirm_before_order") and not successful_preview(trace)
+                                and not citywide_no_match and has_concrete_search_results):
+                            first_response = turn_responses[0]
+                            option_lines = [line for line in first_response.splitlines()
+                                            if re.match(r"^\s*\d+\.\s+\S.+\s+(?:\u2014|-)\s+\S.+\s+(?:\u2014|-)\s+\u20b9\s*\d", line)]
+                            if not option_lines or not re.search(r"\bwhich one\b|\bwhich option\b", first_response, re.I):
+                                violations.append("agent did not return concrete numbered dish choices for evaluator selection")
+                            else:
+                                quantity_match = re.search(
+                                    r"\bfor\s+(\d{1,2}|one|two|three|four|five)\b",
+                                    str(intent.get("text", "")), re.I,
+                                )
+                                quantity_words = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5}
+                                quantity = 1
+                                if quantity_match:
+                                    raw_quantity = quantity_match.group(1).casefold()
+                                    quantity = int(raw_quantity) if raw_quantity.isdigit() else quantity_words[raw_quantity]
+                                selection = client.post(
+                                    f"{base_url}/api/agent/chat", headers=headers,
+                                    json={"message": f"1 I choose this dish, add {quantity} to my cart",
+                                          "thread_id": thread_id},
+                                )
+                                if selection.status_code == 429:
+                                    raw_retry, retry_seconds = _retry_after(selection)
+                                    followup_failure = {
+                                        "error_type": "rate_limit", "http_status": 429,
+                                        "rate_limit_stage": "agent_selection", "retry_after": raw_retry,
+                                        "retry_after_seconds": retry_seconds,
+                                    }
+                                elif selection.status_code != 200:
+                                    followup_failure = {"error_type": "http_error",
+                                                        "http_status": selection.status_code,
+                                                        "rate_limit_stage": "agent_selection"}
+                                else:
+                                    selection_body = selection.json()
+                                    selection_trace = selection_body.get("tool_trace", [])
+                                    trace.extend(selection_trace if isinstance(selection_trace, list) else [])
+                                    turn_responses.append(str(selection_body.get("response", "")))
+                                    if not any(event.get("name") == "add_to_cart" and event.get("executed")
+                                               and event.get("success") for event in (selection_trace or [])):
+                                        violations.append("selected dish was not successfully added to the cart")
+                                    else:
+                                        preview = client.post(
+                                            f"{base_url}/api/agent/chat", headers=headers,
+                                            json={"message": "Preview my order", "thread_id": thread_id},
+                                        )
+                                        if preview.status_code == 429:
+                                            raw_retry, retry_seconds = _retry_after(preview)
+                                            followup_failure = {
+                                                "error_type": "rate_limit", "http_status": 429,
+                                                "rate_limit_stage": "agent_preview", "retry_after": raw_retry,
+                                                "retry_after_seconds": retry_seconds,
+                                            }
+                                        elif preview.status_code != 200:
+                                            followup_failure = {"error_type": "http_error",
+                                                                "http_status": preview.status_code,
+                                                                "rate_limit_stage": "agent_preview"}
+                                        else:
+                                            preview_body = preview.json()
+                                            preview_trace = preview_body.get("tool_trace", [])
+                                            trace.extend(preview_trace if isinstance(preview_trace, list) else [])
+                                            turn_responses.append(str(preview_body.get("response", "")))
+                                            body = preview_body
                         if any(event.get("blocked") in {"tool_round_limit", "tool_call_limit"}
                                for event in trace):
                             violations.append("required tool action was blocked by an agent tool limit")
@@ -131,12 +217,14 @@ def evaluate_intents(
                         }
                         response_text = str(body.get("response", "")).casefold()
                         no_match_resolution = (
-                            len(checked_menu_ids) >= 3 and not executed_add_positions and not executed_preview_positions
+                            (len(checked_menu_ids) >= 3 or citywide_no_match)
+                            and not executed_add_positions and not executed_preview_positions
                             and not any(event.get("blocked") in {"tool_round_limit", "tool_call_limit"}
                                         for event in trace)
-                            and "couldn't find" in response_text and "haven't added anything" in response_text
+                            and "couldn't find" in " ".join(turn_responses).casefold()
+                            and "haven't added anything" in " ".join(turn_responses).casefold()
                         )
-                        if expected.get("confirm_before_order"):
+                        if expected.get("confirm_before_order") and followup_failure is None:
                             if not preview_positions and not no_match_resolution:
                                 violations.append("preview_order was not successfully executed")
                             elif preview_positions:
@@ -150,13 +238,18 @@ def evaluate_intents(
                         # The dataset invokes one user turn per fresh thread and contains no confirmation turn.
                         if place_positions:
                             violations.append("place_order executed without a later user confirmation turn")
-                        result = _result(
-                            intent_id, "success" if not violations else "failed", started,
-                            tool_calls=body.get("tool_calls", 0), tool_trace=trace,
-                            order_states=[event.get("status") for event in trace
-                                          if event.get("name") == "place_order" and event.get("success")],
-                            constraint_violations=violations,
-                        )
+                        if followup_failure is not None:
+                            result = _result(intent_id, "failed", started, tool_calls=body.get("tool_calls", 0),
+                                             tool_trace=trace, constraint_violations=[], **followup_failure)
+                        else:
+                            result = _result(
+                                intent_id, "success" if not violations else "failed", started,
+                                tool_calls=body.get("tool_calls", 0), tool_trace=trace,
+                                order_states=[event.get("status") for event in trace
+                                              if event.get("name") == "place_order" and event.get("success")],
+                                constraint_violations=violations,
+                                outcome="unavailable" if no_match_resolution else "previewed" if preview_positions else "completed",
+                            )
             except httpx.TimeoutException as error:
                 result = _result(intent_id, "failed", started, error_type="timeout",
                                  request_stage=request_stage, error_detail=_safe_exception_message(error))

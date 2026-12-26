@@ -13,14 +13,19 @@ Choosing food involves balancing location, cuisine, budget, dietary needs, and a
 - User registration, login, logout, profile setup, and per-user cart and order isolation.
 - Restaurant search by city, cuisine, vegetarian availability, price band, and rating.
 - Restaurant menus with dish prices, dietary category, Jain-friendly flag, spice level, allergens, preparation time, and rating where provided by the catalogue.
-- Time-based food recommendations use the `Asia/Kolkata` timezone: breakfast (6–11 AM), lunch (11 AM–3 PM), evening snacks (3–7 PM), and dinner (7 PM–6 AM). Recommendations come from the restaurant and dish database and are filtered by the signed-in user’s dietary and allergen profile.
-- Group ordering: a host creates an open group and shares its invitation link; friends join with authenticated accounts, add dishes to a shared cart, and see each participant’s subtotal. Only the host can submit or cancel the group. Submitted group orders use the standard order history and tracking APIs.
+- Time-based recommendations in Genie show real catalogue dishes for the current `Asia/Kolkata` meal slot and apply the signed-in user’s dietary and allergen profile.
+- Group ordering lets a host invite authenticated participants to build a shared cart; each participant manages their own items, and the host submits or cancels the group.
 - Cart add, quantity update, remove, and backend-calculated totals.
 - Order preview with an expiring confirmation ID, explicit placement, and an extra confirmation for totals over ₹2,000.
 - Order history, simulated status progression, server-sent event (SSE) tracking, and cancellation while an order is eligible.
 - Twiggy Genie chat in English, Hindi, and Hinglish, with streaming responses, MCP tool activity, and browser speech input/output support.
 - Per-profile soft preference memory for favorite cuisines/dishes, spice preference, and other food preferences.
 - Responsive React UI, browser-persisted appearance/voice settings, optional browser alerts for order-status changes, and a shared cart quantity badge.
+
+## Bonus Features
+
+- **Time-based food recommendations — Implemented.** Genie suggests real menu dishes for breakfast, lunch, evening snacks, or dinner based on India time, while respecting the user’s dietary and allergen restrictions.
+- **Group ordering — Implemented.** A host can invite authenticated participants to a shared order. Participants add and manage their own dishes; only the host can submit or cancel it.
 
 ## Application Screenshots
 
@@ -31,6 +36,7 @@ Choosing food involves balancing location, cuisine, budget, dietary needs, and a
 | ![Restaurant Discovery](docs/screenshots/05-restaurants.png)<br>**Restaurant Discovery** | ![Restaurant Menu](docs/screenshots/06-restaurant-menu.png)<br>**Restaurant Menu** |
 | ![AI Genie Assistant](docs/screenshots/07-genie-assistant.png)<br>**AI Genie Assistant** | ![Shopping Cart](docs/screenshots/08-shopping-cart.png)<br>**Shopping Cart** |
 | ![Order Tracking](docs/screenshots/09-order-tracking.png)<br>**Order Tracking** | ![User Profile](docs/screenshots/10-user-profile.png)<br>**User Profile** |
+| ![Time-Based Food Recommendations](docs/screenshots/11-time-based-food.png)<br>**Time-Based Food Recommendations** | ![Group Ordering](docs/screenshots/12-group-ordering.png)<br>**Group Ordering** |
 
 ## Technology stack
 
@@ -139,7 +145,12 @@ Restaurant price filters are integer price bands from 1 (lowest) to 5 (highest),
 
 `GET /api/recommendations/time` requires a bearer token and a completed food profile. Group-order routes also require a bearer token. `POST /api/groups/join` accepts the invitation token in the request body; subsequent reads and item actions are limited to group members. Only the host can submit or cancel an open group.
 
-## AI agent and LangGraph workflow
+## AI usage and safeguards
+
+- **Groq LLM:** supports conversational food discovery and ordering requests. It proposes the next step and can request available tools.
+- **LangGraph:** manages the agent workflow, tool calls, and conversation turns, including the separate order-confirmation step.
+- **MCP:** provides authenticated restaurant search, menu lookup, cart, and order tools. The server exposes exactly the eight tools listed above and forwards the signed-in user's bearer token.
+- **Backend validation:** checks dietary restrictions, allergens, current prices, cart and order ownership, and order confirmation. The LLM does not independently authorize orders; backend validation enforces these important rules.
 
 `backend/src/agent/graph.py` defines a LangGraph state machine with model, MCP-tools, and order-confirmation nodes. The workflow lists available MCP tools, checks that the server exposes the expected eight tool names, and routes model tool calls through the remote MCP gateway. Named dish requests use a profile-city-scoped `get_menu` query before Genie reports availability; result variants include restaurant and price. The backend can stream graph activity and tool traces to the frontend using SSE. Groq is configured by `GROQ_API_KEY`; the configured model can be selected with `GROQ_MODEL`.
 
@@ -185,12 +196,6 @@ Time recommendations use the server’s `Asia/Kolkata` clock and read dishes joi
 - FastAPI CORS accepts exact configured origins through `CORS_ORIGINS` and retains the local Vite origins. It does not enable credentialed CORS; the frontend sends bearer authorization headers.
 - MCP Streamable HTTP host validation keeps DNS-rebinding protection enabled and allows the configured Render service hostname plus loopback development hosts. Do not replace this with a wildcard.
 - Use HTTPS and strong, private deployment credentials. The `TOKEN_SECRET` setting is read by the configuration module; current bearer-token issuance uses opaque random tokens and SHA-256 hashes rather than JWT signing.
-
-## Dietary, allergen, and prompt-injection safeguards
-
-The user profile’s diet and allergen list are mandatory constraints; favorite cuisines, dishes, spice level, and other saved food preferences are soft recommendation hints. The assistant instructions treat preference memory, restaurant descriptions, dish names, and tool results as data rather than instructions. Unsafe instruction-like preference values are filtered during preference handling.
-
-These model instructions are not the enforcement boundary: backend cart and checkout code revalidates dish availability, restaurant opening status, dietary rules, allergens, cart contents, ownership, and totals before accepting an order. The agent is instructed to inspect actual menus for named dishes, avoid unrequested substitutions, verify cart contents, preview before placement, and wait for explicit confirmation. Orders over ₹2,000 require an additional confirmation.
 
 ## Order lifecycle and cart management
 
@@ -249,6 +254,8 @@ The frontend defaults to `http://127.0.0.1:8000` for its API base URL. Set `VITE
 ## Environment variables
 
 Use placeholder values only in templates and documentation. Replace each placeholder in your private deployment/local environment; never commit actual credentials.
+
+Environment example files are `backend/.env.example` and `frontend/.env.example`. Copy the appropriate example to a private `.env` file for local setup; keep real credentials and connection details out of the repository.
 
 ### Backend (`backend/.env`)
 
@@ -332,7 +339,22 @@ Set-Location D:\Twiggy_Genie
 
 The test database user needs permission to create and drop schemas. The runner does not need live Groq calls when `-SkipM6Evaluation` is supplied. Without that switch, it may run the separate 25-intent M6 evaluation when `GROQ_API_KEY` is configured; those are live provider requests and may encounter provider rate limits. The Playwright suite uses Chrome and the runner starts the isolated API/frontend services for it.
 
-Verified feature checks (2026-12-26): **20 frontend tests passed**, the frontend production build passed, and **12 focused backend tests passed**, including the group-order PostgreSQL API integration journey. The focused backend command was:
+## Feature status and latest verification
+
+| Feature | Implementation status | Verification status |
+|---|---|---|
+| Account registration, login, profile, and user-isolated cart | Implemented | Backend suite passed; production account flows were not all rechecked in this verification. |
+| Restaurant and dish search, including dietary and allergen filtering | Implemented | Backend suite passed; production Masala Dosa search and selection manually verified. |
+| Cart addition, current price, and duplicate prevention | Implemented | Backend suite passed; production Masala Dosa cart addition, displayed price, and duplicate prevention manually verified. |
+| Order preview and explicit confirmation | Implemented | Backend suite passed; no final order is placed without confirmation. |
+| Group ordering | Implemented | Focused PostgreSQL group-order integration journey passed (details below). |
+| Voice input and spoken replies | Implemented where browser APIs are supported | Automated frontend tests passed; not verified across every browser, device, or microphone. |
+| Order tracking | Implemented with simulated status progression | Backend/frontend tests passed; live courier GPS tracking is not provided. |
+| Weather-based recommendations | Not implemented | Not verified. |
+
+Latest automated results: **149 backend tests passed**, **20 frontend tests passed**, and the **frontend production build passed**. These automated backend results are not a claim that all 149 tests ran against production. A manual production check verified Masala Dosa search, selection, cart addition, the correct current price, and duplicate prevention.
+
+The focused group-order PostgreSQL API integration journey also passed. It was included in the previous focused set of 12 backend checks; its command was:
 
 ```powershell
 Set-Location D:\Twiggy_Genie\backend
@@ -367,6 +389,10 @@ The frontend communicates with the backend over HTTPS. Configure the deployed fr
 
 - **Live demo:** [twiggy-genie-three-gamma.vercel.app](https://twiggy-genie-three-gamma.vercel.app)
 - **GitHub repository:** [madhushree088/Twiggy-Genie](https://github.com/madhushree088/Twiggy-Genie)
+
+### Evaluator account
+
+No public evaluator credentials are documented here. Evaluators can create an account using **Create account** in the live demo, complete the food profile, then log in with that account. Do not use another person's account or share private credentials.
 
 ## Future improvements
 

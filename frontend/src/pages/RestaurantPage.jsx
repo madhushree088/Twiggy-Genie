@@ -41,28 +41,24 @@ export function RestaurantPage() {
     setCategory('all');
     setQuantities({});
 
-    Promise.allSettled([
-      api.menu(restaurantId),
-      api.restaurants({}),
-    ]).then(([menuResult, restaurantsResult]) => {
+    api.menu(restaurantId).then((menu) => {
       if (!active) return;
-      if (menuResult.status === 'rejected') {
-        setError(explainError(menuResult.reason));
-        setData(null);
-        return;
-      }
+      setData({ ...menu, restaurant: null });
+      setLoading(false);
+    }).catch((requestError) => {
+      if (!active) return;
+      setError(explainError(requestError));
+      setData(null);
+      setLoading(false);
+    });
 
-      const restaurant = restaurantsResult.status === 'fulfilled'
-        ? restaurantsResult.value.find((item) => item.id === restaurantId) || null
-        : null;
-      setData({ ...menuResult.value, restaurant });
-      if (restaurantsResult.status === 'rejected') {
-        setError(explainError(restaurantsResult.reason));
-      } else if (!restaurant) {
-        setError('Restaurant details are unavailable.');
-      }
-    }).finally(() => {
-      if (active) setLoading(false);
+    api.restaurants({}).then((restaurants) => {
+      if (!active) return;
+      const restaurant = restaurants.find((item) => item.id === restaurantId) || null;
+      setData((current) => current ? { ...current, restaurant } : current);
+      if (!restaurant) setError('Restaurant details are unavailable.');
+    }).catch((requestError) => {
+      if (active) setError(explainError(requestError));
     });
 
     return () => { active = false; };

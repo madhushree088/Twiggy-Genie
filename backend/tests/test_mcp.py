@@ -182,3 +182,51 @@ def test_mcp_get_menu_preserves_egg_category(monkeypatch):
     assert db.closed
 
 
+def test_mcp_menu_attribute_discovery_uses_real_fields_and_profile_restrictions(monkeypatch):
+    db = FakeDb()
+    owner = SimpleNamespace(id="menu-attribute-owner")
+    profile = SimpleNamespace(city="Mumbai", diet="jain", allergens=["peanut"])
+    dishes = [
+        (SimpleNamespace(id="D-JAIN", name="Mild Idli", price=120, veg_type="veg",
+                         jain_friendly=True, spice_level=1, allergens=[], prep_minutes=12),
+         SimpleNamespace(id="R1", name="Idli House", city="Mumbai")),
+        (SimpleNamespace(id="D-NONJAIN", name="Spicy Curry", price=200, veg_type="veg",
+                         jain_friendly=False, spice_level=5, allergens=[], prep_minutes=18),
+         SimpleNamespace(id="R2", name="Curry House", city="Mumbai")),
+        (SimpleNamespace(id="D-PEANUT", name="Peanut Idli", price=100, veg_type="veg",
+                         jain_friendly=True, spice_level=1, allergens=["peanut"], prep_minutes=10),
+         SimpleNamespace(id="R3", name="Idli House", city="Mumbai")),
+    ]
+
+    class Query:
+        def __init__(self):
+            self.filters = []
+
+        def join(self, *_args):
+            return self
+
+        def filter(self, *criteria):
+            self.filters.extend(criteria)
+            return self
+
+        def order_by(self, *_args):
+            return self
+
+        def all(self):
+            return dishes
+
+    query = Query()
+    db.query = lambda *_args: query
+    db.get = lambda model, user_id: profile if model is mcp_module.Profile else None
+    monkeypatch.setattr(mcp_module, "SessionLocal", lambda: db)
+    monkeypatch.setattr(mcp_module, "authenticate_token", lambda _token, _db: owner)
+
+    result = mcp_module.get_menu(
+        SimpleNamespace(headers={"authorization": "Bearer menu-token"}),
+        max_spice_level=2, max_prep_minutes=20, max_dish_price=150,
+    )
+    assert [dish.id for dish in result.matches] == ["D-JAIN"]
+    assert len(query.filters) >= 4  # city/open plus the requested menu attribute bounds
+    assert db.closed
+
+

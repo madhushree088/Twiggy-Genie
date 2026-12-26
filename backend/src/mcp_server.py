@@ -136,23 +136,35 @@ def get_menu(
     ctx: Context,
     restaurant_id: Annotated[str | None, Field(min_length=1, max_length=120)] = None,
     dish_query: Annotated[str | None, Field(min_length=2, max_length=120)] = None,
+    min_spice_level: Annotated[int | None, Field(ge=0, le=5)] = None,
+    max_spice_level: Annotated[int | None, Field(ge=0, le=5)] = None,
+    max_prep_minutes: Annotated[int | None, Field(ge=1, le=240)] = None,
+    max_dish_price: Annotated[float | None, Field(gt=0)] = None,
 ) -> MenuToolOutput:
-    """Get a restaurant menu, or search dish names in the authenticated user's city.
+    """Get a restaurant menu, search dish names, or discover dishes by actual menu attributes in the authenticated user's city.
 
     Pass restaurant_id to retrieve the existing restaurant menu. For a dish-first lookup,
     pass dish_query; optionally pass a restaurant name or ID in restaurant_id to narrow
-    the search. Dish results include exact variants and prices and honor profile restrictions.
+    the search. For generic preferences, use min_spice_level/max_spice_level, max_prep_minutes,
+    or max_dish_price instead of putting preference words in dish_query. Results include exact
+    dishes and prices, and honor profile restrictions.
     """
-    if restaurant_id is None and dish_query is None:
-        raise MCPToolError("Provide a restaurant_id or dish_query")
+    if restaurant_id is None and dish_query is None and all(
+        value is None for value in (min_spice_level, max_spice_level, max_prep_minutes, max_dish_price)
+    ):
+        raise MCPToolError("Provide a restaurant_id, dish_query, or menu attribute filter")
+    if min_spice_level is not None and max_spice_level is not None and min_spice_level > max_spice_level:
+        raise MCPToolError("min_spice_level cannot exceed max_spice_level")
 
     def operation(db: Session, user: User) -> MenuToolOutput:
-        if dish_query is not None:
+        if dish_query is not None or any(
+            value is not None for value in (min_spice_level, max_spice_level, max_prep_minutes, max_dish_price)
+        ):
             profile = db.get(Profile, user.id)
             if profile is None:
                 raise MCPToolError("A completed food profile is required to search dishes")
 
-            terms = list(dict.fromkeys(re.findall(r"[a-z0-9]+", dish_query.casefold())))
+            terms = list(dict.fromkeys(re.findall(r"[a-z0-9]+", (dish_query or "").casefold())))
             ignored = {
                 "a", "an", "the", "one", "two", "three", "i", "want", "would",
                 "like", "please", "order", "buy", "get", "find", "show", "me",
@@ -160,7 +172,7 @@ def get_menu(
                 "have", "do", "you", "can",
             }
             terms = [term for term in terms if term not in ignored]
-            if not terms:
+            if dish_query is not None and not terms:
                 return MenuToolOutput()
 
             from src.commerce import _allowed
@@ -171,6 +183,14 @@ def get_menu(
                 func.lower(Restaurant.city) == profile.city.casefold(),
                 Restaurant.is_open.is_(True),
             )
+            if min_spice_level is not None:
+                rows = rows.filter(Dish.spice_level >= min_spice_level)
+            if max_spice_level is not None:
+                rows = rows.filter(Dish.spice_level <= max_spice_level)
+            if max_prep_minutes is not None:
+                rows = rows.filter(Dish.prep_minutes <= max_prep_minutes)
+            if max_dish_price is not None:
+                rows = rows.filter(Dish.price <= max_dish_price)
             for term in terms:
                 rows = rows.filter(func.lower(Dish.name).contains(term, autoescape=True))
             if restaurant_id:

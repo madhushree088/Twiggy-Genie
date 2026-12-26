@@ -17,6 +17,7 @@ from langchain_core.runnables import RunnableConfig
 from src.agent.gateway import RemoteMCPGateway
 from src.agent.provider import MAX_MODEL_COMPLETION_TOKENS
 from src.agent.rate_limit import model_request_policy
+from src.commerce import DELIVERY_CHARGE
 
 logger = logging.getLogger(__name__)
 
@@ -161,7 +162,8 @@ _DISH_QUERY_WORDS = {
 def _trace_arguments(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     allowed = {
         "search_restaurants": {"city", "cuisine", "vegetarian", "min_price", "max_price", "min_rating"},
-        "get_menu": {"restaurant_id", "dish_query"},
+        "get_menu": {"restaurant_id", "dish_query", "min_spice_level", "max_spice_level",
+                     "max_prep_minutes", "max_dish_price"},
         "add_to_cart": {"dish_id", "quantity", "replace_dish_id"},
         "preview_order": set(),
         "view_cart": set(),
@@ -194,6 +196,35 @@ def _direct_dish_query_call(user_text: str, tool_schemas: list[dict[str, Any]]) 
     dish_query = " ".join(terms)
     return AIMessage(content="", tool_calls=[{
         "name": "get_menu", "args": {"dish_query": dish_query},
+        "id": str(uuid.uuid4()), "type": "tool_call",
+    }])
+
+
+def _direct_menu_preference_call(user_text: str, tool_schemas: list[dict[str, Any]]) -> AIMessage | None:
+    if not any(tool.get("function", {}).get("name") == "get_menu" for tool in tool_schemas):
+        return None
+    text = user_text.casefold()
+    args: dict[str, Any] = {}
+    if re.search(r"\bspicy\b", text):
+        args["min_spice_level"] = 4
+    if re.search(r"\blight\b", text):
+        # The catalog has no nutrition field. Use its actual spice and prep attributes,
+        # and describe the result as a quick, mild option rather than a calorie claim.
+        args.update(max_spice_level=2, max_prep_minutes=20)
+    budget = re.search(r"\b(?:under|below|within|up to)\s*₹?\s*(\d{1,5})\b", text)
+    if budget:
+        quantity_match = re.search(r"\bfor\s+(\d{1,2}|one|two|three|four|five)\b", text)
+        quantity_words = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5}
+        quantity = 1
+        if quantity_match:
+            raw_quantity = quantity_match.group(1)
+            quantity = int(raw_quantity) if raw_quantity.isdigit() else quantity_words[raw_quantity]
+        max_total = float(budget.group(1))
+        args["max_dish_price"] = max(0.01, (max_total - float(DELIVERY_CHARGE)) / quantity)
+    if not args:
+        return None
+    return AIMessage(content="", tool_calls=[{
+        "name": "get_menu", "args": args,
         "id": str(uuid.uuid4()), "type": "tool_call",
     }])
 
@@ -721,6 +752,29 @@ class AgentService:
         repeat_last_dish = False
         allow_additional = False
         text = state.get("current_user_text", "")
+        if re.search(r"\bpreview\b", text, re.I):
+            history = state.get("messages", [])
+            current_turn_start = next(
+                (index for index in range(len(history) - 1, -1, -1)
+                 if isinstance(history[index], HumanMessage)), len(history),
+            )
+            prior_cart_add = False
+            for message in history[:current_turn_start]:
+                if not isinstance(message, ToolMessage) or message.name != "add_to_cart":
+                    continue
+                try:
+                    cart_result = json.loads(message.content)
+                except (TypeError, json.JSONDecodeError):
+                    continue
+                if isinstance(cart_result, dict) and not cart_result.get("error") \
+                        and isinstance(cart_result.get("items"), list):
+                    prior_cart_add = True
+                    break
+            if prior_cart_add:
+                return {"messages": [AIMessage(content="", tool_calls=[{
+                    "name": "preview_order", "args": {},
+                    "id": str(uuid.uuid4()), "type": "tool_call",
+                }])], "stop_after_tools": False}
         if selected is None and state.get("last_dish_add_info") and _is_add_intent(text):
             last_dish = state["last_dish_add_info"]
             selected = _resolve_pending_dish(text, [last_dish])
@@ -735,9 +789,41 @@ class AgentService:
                 "id": str(uuid.uuid4()), "type": "tool_call",
             }])], "repeat_last_dish_add": repeat_last_dish,
                 "allow_additional_dish_quantity": allow_additional, "stop_after_tools": False}
+        direct_preference_call = _direct_menu_preference_call(
+            state.get("current_user_text", ""), tool_schemas,
+        )
+        if direct_preference_call is not None:
+            return {"messages": [direct_preference_call], "pending_dish_results": [],
+                    "last_dish_add_info": None, "stop_after_tools": False}
         direct_dish_call = _direct_dish_query_call(
             state.get("current_user_text", ""), tool_schemas,
         )
+        if direct_dish_call is not None:
+            direct_signature = _tool_signature(
+                "get_menu", dict(direct_dish_call.tool_calls[0].get("args") or {}),
+            )
+            history = state.get("messages", [])
+            current_turn_start = next(
+                (index for index in range(len(history) - 1, -1, -1)
+                 if isinstance(history[index], HumanMessage)), 0,
+            )
+            prior_empty_citywide_result = False
+            for message in history[current_turn_start:]:
+                if not isinstance(message, ToolMessage) or message.name != "get_menu":
+                    continue
+                try:
+                    menu_data = json.loads(message.content)
+                except (TypeError, json.JSONDecodeError):
+                    continue
+                if isinstance(menu_data, dict) and not menu_data.get("matches"):
+                    prior_empty_citywide_result = True
+                    break
+            previous_citywide_miss = any(
+                event.get("name") == "get_menu" and event.get("call_fingerprint") == direct_signature
+                and event.get("empty_result") for event in state.get("tool_trace", [])
+            ) or prior_empty_citywide_result
+            if previous_citywide_miss:
+                direct_dish_call = None
         if direct_dish_call is not None:
             return {"messages": [direct_dish_call], "pending_dish_results": [],
                     "last_dish_add_info": None,
@@ -1078,9 +1164,19 @@ class AgentService:
                 event["status"] = data["status"]
             tool_trace.append(event)
 
-            if name == "get_menu" and arguments.get("dish_query"):
+            if name == "get_menu" and (arguments.get("dish_query") or any(
+                arguments.get(key) is not None for key in
+                ("min_spice_level", "max_spice_level", "max_prep_minutes", "max_dish_price")
+            )):
                 pending_dish_results = _dedupe_dishes(data) if succeeded else []
                 last_dish_add_info = None
+                if (arguments.get("dish_query") and arguments.get("restaurant_id")
+                        and succeeded and not pending_dish_results):
+                    # A restaurant-specific miss should continue to eligible restaurant discovery.
+                    tool_messages.append(ToolMessage(
+                        content=_json_text(data), tool_call_id=call_id, name=name,
+                    ))
+                    continue
                 response_text = (
                     _dish_search_response(
                         data, state.get("profile", {}), arguments.get("dish_query"),
