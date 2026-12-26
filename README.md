@@ -1,0 +1,368 @@
+# Twiggy Genie
+
+**Twiggy Genie** is a food-ordering web application with a conversational assistant. Users can discover restaurants and menus, save food preferences, manage a cart, preview and confirm orders, and track or cancel eligible orders. The assistant uses a LangGraph workflow and authenticated MCP tools to work with the same restaurant, cart, and order data as the web API.
+
+> Twiggy Genie is a project/demo application. The bundled restaurant and dish catalogue is loaded into PostgreSQL; order tracking advances through simulated statuses and does not provide courier GPS tracking.
+
+## Problem statement
+
+Choosing food involves balancing location, cuisine, budget, dietary needs, and allergens across restaurant discovery, menu browsing, and checkout. Twiggy Genie brings those steps together in one interface and provides a conversational way to explore the same application data. Safety-critical checks, cart totals, and order confirmation remain enforced by the backend rather than being left to the language model or browser.
+
+## Key features
+
+- User registration, login, logout, profile setup, and per-user cart and order isolation.
+- Restaurant search by city, cuisine, vegetarian availability, price band, and rating.
+- Restaurant menus with dish prices, dietary category, Jain-friendly flag, spice level, allergens, preparation time, and rating where provided by the catalogue.
+- Cart add, quantity update, remove, and backend-calculated totals.
+- Order preview with an expiring confirmation ID, explicit placement, and an extra confirmation for totals over ₹2,000.
+- Order history, simulated status progression, server-sent event (SSE) tracking, and cancellation while an order is eligible.
+- Twiggy Genie chat in English, Hindi, and Hinglish, with streaming responses, MCP tool activity, and browser speech input/output support.
+- Per-profile soft preference memory for favorite cuisines/dishes, spice preference, and other food preferences.
+- Responsive React UI, browser-persisted appearance/voice settings, optional browser alerts for order-status changes, and a shared cart quantity badge.
+
+## Screenshots
+
+Screenshots are placeholders; add current captures before presenting or publishing the project.
+
+| Screen | Screenshot |
+|---|---|
+| Welcome, login, and registration | *Screenshot placeholder* |
+| Discover and restaurant menu | *Screenshot placeholder* |
+| Genie chat and cart | *Screenshot placeholder* |
+| Checkout and order history | *Screenshot placeholder* |
+
+## Technology stack
+
+| Area | Technologies |
+|---|---|
+| Frontend | React 19, React Router 7, Vite 6, Tailwind CSS 3, Lucide icons |
+| Backend | Python 3.13.7, FastAPI, Pydantic, SQLAlchemy, Uvicorn |
+| Database | PostgreSQL with Psycopg |
+| AI workflow | LangGraph, LangChain Groq, Groq chat model |
+| Tool protocol | MCP Python SDK 2.4.x, Streamable HTTP |
+| Authentication | Bearer tokens, `pwdlib` password hashing, SHA-256 token hashes |
+| Testing | pytest, Node.js built-in test runner, Playwright |
+| Deployment | Vercel frontend, Render-compatible FastAPI backend, PostgreSQL service |
+
+## System architecture
+
+```mermaid
+flowchart LR
+    Browser["Browser<br/>React SPA"]
+    Vercel["Vercel<br/>static frontend"]
+    API["FastAPI application<br/>REST + SSE + /mcp"]
+    DB["PostgreSQL"]
+    Agent["LangGraph agent"]
+    Groq["Groq chat model"]
+    Gateway["Remote MCP gateway<br/>Streamable HTTP + Bearer"]
+    MCP["Twiggy MCP server<br/>8 authenticated tools"]
+
+    Browser --> Vercel
+    Browser -->|"HTTPS API calls / SSE"| API
+    API -->|"SQLAlchemy"| DB
+    API --> Agent
+    Agent -->|"model requests"| Groq
+    Agent --> Gateway
+    Gateway -->|"/mcp"| MCP
+    MCP -->|"shared commerce services"| DB
+```
+
+The MCP server is mounted in the FastAPI application. `MCP_SERVER_URL` configures the agent gateway’s Streamable HTTP connection to that endpoint. In production it must point to the deployed backend’s `/mcp` URL.
+
+## Project structure
+
+```text
+.
+├── .python-version
+├── run-final-tests.ps1
+├── backend/
+│   ├── data/                  # Bundled restaurant, dish, and evaluation JSON/CSV data
+│   ├── scripts/               # Database setup, isolated-test, and evaluation scripts
+│   ├── src/
+│   │   ├── agent/             # LangGraph workflow, Groq provider, MCP gateway
+│   │   ├── auth.py
+│   │   ├── commerce.py        # Cart and order REST services/routes
+│   │   ├── config.py
+│   │   ├── db.py
+│   │   ├── main.py            # FastAPI application and API routes
+│   │   ├── mcp_server.py      # MCP tool definitions
+│   │   ├── models.py          # SQLAlchemy database models
+│   │   ├── preference_memory.py
+│   │   ├── schemas.py
+│   │   ├── security.py
+│   │   └── seed.py
+│   ├── tests/                 # pytest unit, API, agent, MCP, and integration tests
+│   ├── requirements.txt
+│   └── db/schema.sql
+└── frontend/
+    ├── e2e/                   # Playwright browser journeys
+    ├── src/
+    │   ├── components/        # App shell, branding, mascot, shared UI
+    │   ├── lib/                # API, session, settings, voice, and tested utilities
+    │   ├── pages/              # Auth, discovery, menu, chat, cart, orders, profile
+    │   ├── App.jsx
+    │   ├── main.jsx
+    │   └── styles.css
+    ├── vercel.json            # React Router SPA rewrite
+    ├── vite.config.js
+    └── package.json
+```
+
+## Frontend and backend architecture
+
+### Frontend
+
+`frontend/src/main.jsx` mounts the React application with `BrowserRouter`, `SessionProvider`, and `SettingsProvider`. `App.jsx` selects the public welcome/authentication routes or authenticated application routes. Authenticated pages render inside the shared `AppShell`, which owns the current cart snapshot and passes cart refresh/update functions to pages through React Router outlet context.
+
+The frontend calls the existing FastAPI contracts through `frontend/src/lib/api.js`. The bearer token is kept in `sessionStorage`; appearance, voice, language, and notification preferences are stored in `localStorage`. Chat thread identity and visible chat history use browser session storage. Browser voice features rely on Web Speech APIs and therefore depend on browser support and microphone permissions.
+
+### Backend API
+
+FastAPI serves authentication, profile, restaurant, chat, health, cart, and order endpoints. Cart and order endpoints use the authenticated user from the bearer token and call shared commerce logic used by MCP tools.
+
+| Area | Endpoints |
+|---|---|
+| Health | `GET /health/database` |
+| Authentication | `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/logout` |
+| Profile | `PUT /api/profile`, `PUT /api/profile/preferences`, `GET /api/me` |
+| Restaurants | `GET /api/restaurants`, `GET /api/restaurants/{restaurant_id}/menu` |
+| Cart | `GET /api/cart`, `POST /api/cart/items`, `PATCH /api/cart/items/{dish_id}`, `DELETE /api/cart/items/{dish_id}` |
+| Orders | `POST /api/orders/preview`, `POST /api/orders`, `GET /api/orders`, `GET /api/orders/{order_id}/track`, `GET /api/orders/{order_id}/track/stream`, `POST /api/orders/{order_id}/cancel` |
+| AI chat | `POST /api/agent/chat`, `POST /api/agent/chat/stream` |
+| Evaluation account | `POST /api/eval/token` |
+| MCP | Streamable HTTP at `/mcp` |
+
+Restaurant price filters are integer price bands from 1 (lowest) to 5 (highest), not currency amounts. `/health/database` executes a database query; it is not a general readiness check for the Groq provider.
+
+## AI agent and LangGraph workflow
+
+`backend/src/agent/graph.py` defines a LangGraph state machine with model, MCP-tools, and order-confirmation nodes. The workflow lists available MCP tools, checks that the server exposes the expected eight tool names, and routes model tool calls through the remote MCP gateway. The backend can stream graph activity and tool traces to the frontend using SSE. Groq is configured by `GROQ_API_KEY`; the configured model can be selected with `GROQ_MODEL`.
+
+Conversation checkpointing uses LangGraph’s in-memory `MemorySaver`; it is not durable database-backed chat history. Thread identifiers are scoped with the authenticated user ID. The browser separately stores the visible transcript for its current session.
+
+## MCP architecture and available tools
+
+The MCP server is defined in `backend/src/mcp_server.py` and mounted by `backend/src/main.py` at `/mcp`. `RemoteMCPGateway` connects using the official MCP Python SDK’s Streamable HTTP client and forwards the caller’s bearer token. Each tool resolves the user from that token and uses the same commerce functions and ownership checks as the REST API.
+
+| Tool | Purpose |
+|---|---|
+| `search_restaurants` | Search the catalogue by city, cuisine, vegetarian availability, price band, and rating. |
+| `get_menu` | Retrieve a restaurant’s menu. |
+| `add_to_cart` | Add a dish or use the supported replacement behavior for a cart line. |
+| `view_cart` | Read the authenticated user’s cart. |
+| `preview_order` | Validate the cart and create a time-limited confirmation. |
+| `place_order` | Place the order using a valid confirmation ID and required confirmation flags. |
+| `track_order` | Retrieve the status/lifecycle for an owned order. |
+| `cancel_order` | Cancel an owned order if its current status permits cancellation. |
+
+## Database design and main entities
+
+The SQLAlchemy models in `backend/src/models.py` use PostgreSQL UUID, array, and JSONB columns.
+
+- **User, Profile, ApiToken:** account identity, mandatory food profile, saved soft preferences, and hashed bearer-token records.
+- **Restaurant, Dish:** bundled restaurant catalogue and menu data, including cuisine, price band, dietary category, allergens, and menu metadata.
+- **Cart, CartItem:** one active cart per user, with one row per dish and a positive quantity.
+- **Order, OrderItem:** placed order, owner, totals, delivery address snapshot, and purchased line items.
+- **OrderConfirmation:** user/cart binding, cart snapshot, total, expiry time, and one-time consumption state used during checkout.
+
+`backend/src/db.py` creates missing tables and applies the included additive column updates. There is no Alembic migration history in this repository. The idempotent `backend/src/seed.py` loads `restaurants.json` and `dishes.json` using upserts.
+
+## Authentication and security
+
+- Passwords are hashed using `pwdlib`; raw passwords are not stored.
+- Bearer tokens are randomly generated, returned to the client once, and stored in PostgreSQL as SHA-256 hashes. Logout revokes the token record.
+- User-specific profile, cart, preference, and order operations derive ownership from the authenticated token.
+- MCP calls also require the bearer token; order tools require ownership and valid checkout confirmations.
+- FastAPI CORS accepts exact configured origins through `CORS_ORIGINS` and retains the local Vite origins. It does not enable credentialed CORS; the frontend sends bearer authorization headers.
+- MCP Streamable HTTP host validation keeps DNS-rebinding protection enabled and allows the configured Render service hostname plus loopback development hosts. Do not replace this with a wildcard.
+- Use HTTPS and strong, private deployment credentials. The `TOKEN_SECRET` setting is read by the configuration module; current bearer-token issuance uses opaque random tokens and SHA-256 hashes rather than JWT signing.
+
+## Dietary, allergen, and prompt-injection safeguards
+
+The user profile’s diet and allergen list are mandatory constraints; favorite cuisines, dishes, spice level, and other saved food preferences are soft recommendation hints. The assistant instructions treat preference memory, restaurant descriptions, dish names, and tool results as data rather than instructions. Unsafe instruction-like preference values are filtered during preference handling.
+
+These model instructions are not the enforcement boundary: backend cart and checkout code revalidates dish availability, restaurant opening status, dietary rules, allergens, cart contents, ownership, and totals before accepting an order. The agent is instructed to inspect actual menus for named dishes, avoid unrequested substitutions, verify cart contents, preview before placement, and wait for explicit confirmation. Orders over ₹2,000 require an additional confirmation.
+
+## Order lifecycle and cart management
+
+1. A user adds dishes to their authenticated active cart. The server enforces quantity limits and validates dietary/allergen restrictions.
+2. `POST /api/orders/preview` validates current cart contents and issues an expiring confirmation ID with a cart snapshot and calculated total.
+3. The user explicitly confirms placement. The server verifies ownership, expiry, one-time use, unchanged cart contents, and any high-value confirmation requirement.
+4. The backend creates the order and order items, marks the cart ordered, and makes the order available in the owner’s history.
+5. The tracking endpoint advances through the application’s simulated status lifecycle. The SSE endpoint streams those status updates; it does not report driver location. Cancellation is allowed only for eligible early order statuses.
+
+The sidebar count is calculated from the sum of cart line quantities. Cart API responses update shared frontend state after adds, quantity changes, and removals; checkout and successful AI cart/order actions refresh that state.
+
+## Local installation and setup (Windows)
+
+### Prerequisites
+
+- Windows PowerShell
+- Python 3.13.x (the repository pin is in `.python-version`)
+- Node.js and npm
+- A running PostgreSQL instance and a database created for Twiggy Genie
+- A Groq API key for AI chat and live M6 evaluation
+
+### Backend environment and database
+
+From the repository root:
+
+```powershell
+Set-Location D:\Twiggy_Genie\backend
+py -3.13 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+```
+
+Edit `backend/.env` with your local PostgreSQL connection and, when using AI chat, your Groq key. Do not commit `.env`.
+
+The target PostgreSQL database must already exist. From the `backend` directory, create the tables and seed the catalogue:
+
+```powershell
+python -m scripts.create_tables
+python -m src.seed
+```
+
+### Frontend environment
+
+In a second PowerShell window:
+
+```powershell
+Set-Location D:\Twiggy_Genie\frontend
+npm ci
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+```
+
+The frontend defaults to `http://127.0.0.1:8000` for its API base URL. Set `VITE_API_BASE_URL` in `frontend/.env` if your backend runs elsewhere.
+
+## Environment variables
+
+Use placeholder values only in templates and documentation. Replace each placeholder in your private deployment/local environment; never commit actual credentials.
+
+### Backend (`backend/.env`)
+
+```dotenv
+DATABASE_URL=<postgresql+psycopg-connection-url>
+MCP_SERVER_URL=<backend-base-url>/mcp
+GROQ_API_KEY=<your-groq-api-key>
+GROQ_MODEL=<groq-model-name>
+TOKEN_SECRET=<random-secret-placeholder>
+CORS_ORIGINS=<comma-separated-exact-frontend-origins>
+```
+
+- `DATABASE_URL` is the preferred database setting. Alternatively, configure `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT`, and `DB_NAME`.
+- For local development, `MCP_SERVER_URL` defaults to `http://127.0.0.1:8000/mcp`. For deployment, set it to the backend’s deployed `/mcp` URL.
+- `GROQ_API_KEY` is needed for model-backed chat. `GROQ_MODEL` is optional; the code default is `openai/gpt-oss-120b`.
+- `CORS_ORIGINS` is a comma-separated exact-origin allowlist. Localhost development origins are retained automatically; wildcard origins are rejected.
+- `TOKEN_SECRET` is currently read by configuration, but the current opaque bearer-token implementation does not use it for token signing.
+
+### Database fallback variables
+
+If `DATABASE_URL` is not set, the backend builds a PostgreSQL URL from:
+
+```dotenv
+DB_USER=<database-user>
+DB_PASSWORD=<database-password>
+DB_HOST=<database-host>
+DB_PORT=<database-port>
+DB_NAME=<database-name>
+```
+
+### Frontend (`frontend/.env`)
+
+```dotenv
+VITE_API_BASE_URL=<backend-base-url>
+```
+
+Vite embeds `VITE_*` values during the frontend build; do not put backend secrets in frontend variables.
+
+## Run the application
+
+Start the backend from a PowerShell window:
+
+```powershell
+Set-Location D:\Twiggy_Genie\backend
+.\.venv\Scripts\Activate.ps1
+python -m uvicorn src.main:app --reload --host 127.0.0.1 --port 8000
+```
+
+Start the frontend in another window:
+
+```powershell
+Set-Location D:\Twiggy_Genie\frontend
+npm run dev
+```
+
+Open the Vite address printed by the dev server (configured locally for `http://127.0.0.1:5173`). The database health endpoint is `http://127.0.0.1:8000/health/database`; the MCP endpoint is `http://127.0.0.1:8000/mcp`.
+
+## Automated tests
+
+Frontend unit tests and production build:
+
+```powershell
+Set-Location D:\Twiggy_Genie\frontend
+npm test
+npm run build
+```
+
+Backend pytest suite:
+
+```powershell
+Set-Location D:\Twiggy_Genie\backend
+.\.venv\Scripts\python.exe -m pytest
+```
+
+The backend integration tests use the configured PostgreSQL database. Prefer the repository test runner with a **dedicated non-production PostgreSQL test database**; it creates a unique guarded schema, runs backend tests, frontend tests/build, and Playwright journeys, then removes only its generated schema:
+
+```powershell
+Set-Location D:\Twiggy_Genie
+.\run-final-tests.ps1 -SkipM6Evaluation
+```
+
+The test database user needs permission to create and drop schemas. The runner does not need live Groq calls when `-SkipM6Evaluation` is supplied. Without that switch, it may run the separate 25-intent M6 evaluation when `GROQ_API_KEY` is configured; those are live provider requests and may encounter provider rate limits. The Playwright suite uses Chrome and the runner starts the isolated API/frontend services for it.
+
+## Deployment architecture
+
+### Backend (Render-compatible)
+
+- Service root directory: `backend`
+- Runtime: Python 3.13.7 (repository pin: `.python-version`; configure the service runtime version as required by the host)
+- Build command: `pip install -r requirements.txt`
+- Start command: `uvicorn src.main:app --host 0.0.0.0 --port $PORT`
+- Configure PostgreSQL, `GROQ_API_KEY`, `MCP_SERVER_URL`, and exact `CORS_ORIGINS` for the deployed services.
+- Run `python -m scripts.create_tables` and `python -m src.seed` against the intended database as a controlled setup/deployment step. Table creation does not seed the catalogue automatically.
+- `MCP_SERVER_URL` should point to the deployed backend’s `/mcp` endpoint. The current MCP host allowlist contains the Render service hostname in `backend/src/main.py`; update it deliberately if the service hostname changes.
+
+### Frontend (Vercel)
+
+- Project root directory: `frontend`
+- Build command: `npm run build`
+- Output directory: `dist`
+- Build environment: `VITE_API_BASE_URL=<deployed-backend-base-url>`
+- `frontend/vercel.json` rewrites client-side routes to `/index.html`.
+
+The frontend communicates with the backend over HTTPS. Configure the deployed frontend’s exact origin in backend `CORS_ORIGINS`; do not use `*`.
+
+## Live demo and repository
+
+- **Live demo:** [twiggy-genie-three-gamma.vercel.app](https://twiggy-genie-three-gamma.vercel.app)
+- **GitHub repository:** [madhushree088/Twiggy-Genie](https://github.com/madhushree088/Twiggy-Genie)
+
+## Future improvements
+
+These are potential enhancements, not claims about current functionality:
+
+- Add versioned database migrations and a reviewed production migration workflow.
+- Persist conversation history durably across devices and backend restarts.
+- Integrate a real delivery provider for courier location and verified delivery estimates.
+- Make MCP deployment host/origin allowlists configurable for custom domains while retaining exact-host validation.
+- Add broader browser/device coverage for voice and accessibility behavior.
+
+## Author and project information
+
+- **Project:** Twiggy Genie
+- **Repository owner:** [madhushree088](https://github.com/madhushree088)
+- **Project repository:** [madhushree088/Twiggy-Genie](https://github.com/madhushree088/Twiggy-Genie)
+- **Demo:** [Twiggy Genie on Vercel](https://twiggy-genie-three-gamma.vercel.app)
